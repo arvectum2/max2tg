@@ -9,6 +9,14 @@ on:
       - 'tests/test_cgroup_retirement.py'
       - 'app/cohort_guard.py'
       - 'tests/test_cohort_guard.py'
+      - 'tests/extended_soak_evidence.py'
+      - 'tests/test_extended_soak_evidence.py'
+      - 'scripts/test-placed-runtime.py'
+      - 'tests/placement_runtime_fixture.py'
+      - 'tests/supervised_proxy_fixture.py'
+      - 'tests/synthetic_mixed_load.py'
+      - 'tests/soak_observe.py'
+      - '.github/workflows/hour-soak-acceptance.yml'
   workflow_dispatch:
 permissions:
   contents: read

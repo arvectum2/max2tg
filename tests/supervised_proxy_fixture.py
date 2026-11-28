@@ -21,11 +21,18 @@ def user(uid):return {'id':uid,'is_bot':uid==900,'first_name':'Synthetic','usern
 def chat(gid):return {'id':gid,'type':'supergroup','title':'Synthetic','is_forum':True}
 def message(gid,mid,text,actor=900):return {'message_id':mid,'date':1700000000,'chat':chat(gid),'from':user(actor),'message_thread_id':77,'text':text,'is_topic_message':True}
 
-async def broker(network_paths=None,*,long_poll=False,mixed=False,cycles=1,delay=0,fault=False,account_binding=False):
+async def broker(network_paths=None,*,long_poll=False,mixed=False,cycles=1,delay=0,fault=False,account_binding=False,extended_evidence=False):
     assert_sandbox();assert not any(Path(p).exists() for p in ('/keys','/secret','/registry','/keys0','/keys1','/botkeys','/botsecret'));ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain('/cert/cert.pem','/cert/key.pem');paths=network_paths or ['/net0','/net1','/nettg'];tenants=len(paths)-1;assert tenants in (2,4,8,16,32,64);control=Path(paths[-1])
     evidence=control/'counts.json';counts=json.loads(evidence.read_text()) if evidence.exists() else {'max':[],'tg':[],'auth':[0]*tenants};servers=[];load_sockets={};load_n=0
     (control/'cut-a').unlink(missing_ok=True);(control/'cut-confirmed').unlink(missing_ok=True)
-    def report():atomic(control/'counts.json',counts)
+    recorder=None
+    if extended_evidence:
+        from tests.extended_soak_evidence import ExtendedSoakEvidence
+        assert mixed and tenants==4 and cycles in (3,160,960)
+        recorder=ExtendedSoakEvidence(control)
+    def report():
+        if recorder is None:atomic(control/'counts.json',counts)
+        else:recorder.report(counts)
     wakeup=UpdateWakeup();mixed_started=None;mixed_index=0;mixed_updates=[];mixed_at={};waves=schedule(tenants,cycles) if mixed else []
     fault_emitted=False;fault_waiting=False;crash_emitted=False
     phase_checks={}
@@ -138,6 +145,8 @@ async def broker(network_paths=None,*,long_poll=False,mixed=False,cycles=1,delay
                 if tenants==4:
                     counts['mixed_phase_anchor']={'age_s':round(mixed_started-min(phase_checks.values()),3),'span_s':round(max(phase_checks.values())-min(phase_checks.values()),3)}
                 counts['mixed_effects']=[];counts['mixed_verified']={};counts['mixed_emitted']=0;report()
+            if recorder is not None and recorder.request.exists() and not recorder.final:
+                report()
             if mixed_started is not None:
                 while mixed_index<len(waves) and time.monotonic()-mixed_started>=waves[mixed_index][0]:
                     _,pairs=waves[mixed_index]

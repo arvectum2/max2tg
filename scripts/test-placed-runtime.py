@@ -31,6 +31,7 @@ def main():
     if a.tenants!=2 and (not a.native_volumes or not (a.load or a.mixed)):p.error('Larger cohorts require native volumes and bounded load mode')
     if a.tenants==32 and not (a.mixed and a.native_volumes and a.profile and a.long_poll and a.storage_check and a.wal_maintenance and not a.soak):p.error('32 tenants require single mixed cycle with WAL and storage observations')
     if a.tenants==64 and not (a.balanced and a.delay150 and a.mixed and a.native_volumes and a.profile and a.long_poll and a.storage_check and a.wal_maintenance):p.error('64 requires paced delayed balanced workload with storage observations')
+    extended_evidence=a.tenants==4 and a.soak and not a.hour_soak and not a.balanced and not a.delay150
     ram_cap={32:2048,64:3584}.get(a.tenants,1024);cpu_cap={32:350,64:450}.get(a.tenants,250)
     d=DockerBackend()
     if a.tenants>=32 or a.four_hour_soak or a.day_soak:
@@ -95,6 +96,7 @@ def main():
                     if a.hour_soak:s['command'].append('hour-soak')
                     if a.four_hour_soak:s['command'].append('four-hour-soak')
                     if a.day_soak:s['command'].append('day-soak')
+                    if extended_evidence:s['command'].append('extended-evidence')
                     if a.delay150:s['command'].append('delay150')
                     if a.balanced_fault:s['command'].append('balanced-fault')
                 else:
@@ -331,10 +333,7 @@ def main():
                     observations=[];deadline=begin+105+90*(cycles-1)
                     while True:
                         sample();last=samples[-1]
-                        if a.four_hour_soak or a.day_soak:
-                            # Do not copy the complete growing effect ledger
-                            # through Docker IPC every resource observation.
-                            result=json.loads(exec_py(broker,'import json;from pathlib import Path;v=json.loads(Path("/network/telegram/counts.json").read_text());print(json.dumps({"mixed_emitted":v.get("mixed_emitted",0)}))'))
+                        if extended_evidence:result=read(broker,'/network/telegram/mixed-progress.json') or {}
                         else:result=counts()
                         ready_count=int(exec_py(gateway,'from pathlib import Path;print(sum((p/"egress.sock").is_socket() for p in Path("/channels").iterdir()))'))
                         observations.append({'at':time.monotonic()-begin,'pending_in':sum(v for k,v in last['inbox'].items() if k!='ACKED'),'pending_out':sum(v for k,v in last['egress'].items() if k!='SENT'),'ready':ready_count})
@@ -343,7 +342,12 @@ def main():
                                 checkpoints.append({'at':round(time.monotonic()-begin,3),'roles':resources_snapshot()})
                         if result.get('mixed_emitted')==2*n and last['inbox']=={'ACKED':target} and last['egress']=={'SENT':target} and (not (a.four_hour_soak or a.day_soak) or time.monotonic()-begin>=90*cycles):break
                         if time.monotonic()>deadline:raise RuntimeError('Mixed workload did not drain')
-                    if a.four_hour_soak or a.day_soak:result=counts()
+                    if extended_evidence:
+                        wait(lambda:all(ledger(cid,'/state/to-telegram.sqlite3','worker_telegram_intents')=={'SENT':per[i]+1} for i,cid in enumerate(workers)),timeout=15)
+                        touch('mixed-evidence-request')
+                        wait(lambda:(read(broker,'/network/telegram/mixed-progress.json') or {}).get('final') is True,timeout=15)
+                        result=counts()
+                        assert (read(broker,'/network/telegram/mixed-progress.json') or {})=={'mixed_emitted':2*n,'effects':2*n,'final':True}
                     expected_max=[[i,f'incoming-{i}-0'] for i in range(a.tenants)]+[[i,f'mixed-in-{i}-{j}'] for _,pairs in waves for i,j in pairs]
                     expected_tg=[[-10000-i,f'outgoing-{i}'] for i in range(a.tenants)]+[[-10000-i,f'mixed-out-{i}-{j}'] for _,pairs in waves for i,j in pairs]
                     assert sorted(result['max'])==sorted(expected_max) and sorted(result['tg'])==sorted(expected_tg)
