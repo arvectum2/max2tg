@@ -29,7 +29,7 @@ class PinnedBroker:
             paths[role]=p;identities.add(identity)
         self._dial=dial;self._deadline=time.monotonic()+self.pins.remaining();self._accepting=False;self._used=False;self.ready=asyncio.Event()
         self._generation=0;self._rotating=False;self._failed=False;self._running=False
-        self._streams={};self._stop=None;self._lease=None;self._admission=None
+        self._streams={};self._dials=set();self._rotation_cancels=set();self._stop=None;self._lease=None;self._admission=None
         self.servers={k:TunnelServer('telegram' if k=='telegram' else 'max-text',p/'proxy.sock',connector=self._connect,max_connections=16 if k=='telegram' else 8) for k,p in paths.items()}
 
     def _lifetime(self):
@@ -60,18 +60,45 @@ class PinnedBroker:
         self._valid()
         generation=self._generation;pins=self.pins
         addresses=pins.max_text if role=='max-text' else pins.telegram
-        reader,writer=await pins.connect(role,authority,dial=self._dial)
+        task=asyncio.current_task()
+        self._dials.add(task)
         try:
-            self._valid()
-            if generation!=self._generation:
-                raise EgressDenied('Dial crossed pin generation')
-        except BaseException:
-            writer.close()
-            await close_writer(writer)
+            reader,writer=await pins.connect(role,authority,dial=self._dial)
+            try:
+                self._valid()
+                if generation!=self._generation:
+                    raise EgressDenied('Dial crossed pin generation')
+            except BaseException:
+                writer.close()
+                await close_writer(writer)
+                raise
+            self._prune()
+            self._streams[writer]=(role,addresses[0])
+            return reader,writer
+        except asyncio.CancelledError as exc:
+            # A rotation-owned cancellation is a denied CONNECT, not an
+            # abrupt protocol EOF. Do not swallow unrelated shutdown cancels.
+            if task in self._rotation_cancels and task.cancelling()==1 and not self._stop.is_set():
+                task.uncancel()
+                raise EgressDenied('Dial revoked by rotation') from exc
             raise
-        self._prune()
-        self._streams[writer]=(role,addresses[0])
-        return reader,writer
+        finally:
+            self._dials.discard(task)
+            self._rotation_cancels.discard(task)
+
+    async def _quiesce_dials(self,deadline):
+        # Do not merely reject the result of an older dial after mutation:
+        # cancel and verify every admitted in-flight dial has exited first.
+        tasks=tuple(self._dials)
+        for task in tasks:
+            if not task.cancelling():
+                self._rotation_cancels.add(task)
+                task.cancel()
+        if tasks:
+            remaining=min(1,deadline-time.monotonic())
+            if remaining<=0:raise EgressDenied('Dial quiescence deadline elapsed')
+            _,pending=await asyncio.wait(tasks,timeout=remaining)
+            if pending or self._dials:raise EgressDenied('Unverified dial quiescence')
 
     async def rotate(self,replacement,*,verified_update):
         """Trusted async controller, no privilege or external launch authority.
@@ -91,7 +118,12 @@ class PinnedBroker:
         self._generation+=1
         try:
             self._abort_streams({'max-text':replacement.max_text,'telegram':replacement.telegram})
-            remaining=min(5,old_deadline-time.monotonic())
+            rotation_deadline=min(old_deadline,time.monotonic()+5)
+            await self._quiesce_dials(rotation_deadline)
+            self._lifetime()
+            if not self._running or self._stop.is_set() or (self._admission is not None and not self._admission.is_set()):
+                raise EgressDenied('Broker stopped before mutation')
+            remaining=rotation_deadline-time.monotonic()
             if remaining<=0:raise EgressDenied('Rotation deadline elapsed')
             result=await asyncio.wait_for(verified_update(current,replacement),remaining)
             expected={'verified':True,'pins':len(replacement.max_text)+len(replacement.telegram),

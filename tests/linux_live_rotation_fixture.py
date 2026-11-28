@@ -36,7 +36,21 @@ async def exercise(cert, expiry, nonce, identity, inherited_fd):
         channels = {k: Path(d) / str(i) for i,k in enumerate(('a'*24,'telegram'))}
         for path in channels.values():
             path.mkdir(mode=0o700)
-        b = PinnedBroker(old, channels)
+        hold_dial=False
+        dial_opened=asyncio.Event()
+        dial_closed=asyncio.Event()
+        async def dial(*args,**kwargs):
+            reader,writer=await asyncio.open_connection(*args,**kwargs)
+            if hold_dial:
+                dial_opened.set()
+                try:await asyncio.Event().wait()
+                finally:
+                    writer.transport.abort()
+                    await writer.wait_closed()
+                    dial_closed.set()
+            return reader,writer
+        b = PinnedBroker(old, channels,dial=dial)
+        inflight=None
         stop = asyncio.Event()
         task = asyncio.create_task(b.serve(stop))
         writers = []
@@ -56,14 +70,22 @@ async def exercise(cert, expiry, nonce, identity, inherited_fd):
             tr,tw = await connect('telegram','api.telegram.org')
             await echo(mr,mw,b'old MAX')
             await echo(tr,tw,b'old TG')
+            # Real TCP connection initiated under the old pins, held in
+            # the dial callback before it can be admitted as a tunnel.
+            hold_dial=True
+            inflight=asyncio.create_task(b._connect('max-text','api.oneme.ru:443'))
+            await asyncio.wait_for(dial_opened.wait(),2)
+            hold_dial=False
             async def update(current,replacement):
                 assert current==old and replacement==new and not b.ready.is_set()
+                assert dial_closed.is_set() and inflight.done() and not b._dials
                 # No mutation arguments cross the pipe. Parent has both bundles.
                 os.write(sys.stdout.fileno(),frame(grant_request(nonce,current,replacement)))
                 raw=await asyncio.to_thread(read_frame_fd,sys.stdin.fileno())
                 return read_receipt(raw,nonce,current,replacement)
             await b.rotate(new,verified_update=update)
-            assert b.ready.is_set() and b.pins==new
+            assert b.ready.is_set() and b.pins==new and isinstance(inflight.exception(),EgressDenied)
+            print('LIVE DIAL QUIESCENCE PASS: actual old TCP attempt closed before mutation',flush=True)
             try:
                 assert await asyncio.wait_for(mr.read(),2)==b''
             except (ConnectionResetError,ssl.SSLEOFError):
@@ -75,6 +97,9 @@ async def exercise(cert, expiry, nonce, identity, inherited_fd):
             print('LIVE ROTATION TLS PASS: retained stream, revoked stream closed, new TLS',flush=True)
         finally:
             stop.set()
+            if inflight is not None:
+                if not inflight.done():inflight.cancel()
+                await asyncio.gather(inflight,return_exceptions=True)
             await asyncio.wait_for(task,3)
             for w in writers:
                 w.close()
