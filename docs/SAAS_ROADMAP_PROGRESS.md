@@ -71,3 +71,9 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] Удалённый CI исправления teardown.
 
 Доказательства: docs/SAAS_BOUNDED_ADMISSION_TTL_20261128.md.
+
+- [x] Создан ограниченный read-only KernelObserver: один удерживаемый namespace, приватный seqpacket, точный запрос и свежий снимок; 11/11 контрактов Linux.
+- [x] Реальный GenerationController без capabilities проверяет ядро через observer: два подтверждённых heartbeat, после чужой таблицы третий запрещён; реальный network-none Linux PASS (3/3 повторов); локальная регрессия 1207 PASS, 11 Linux-only отдельно PASS на Linux.
+- [ ] Совместная приёмка наблюдателя, контроллера, брокера и CohortGuard внутри выделенного делегированного контура; привилегированный setup только после отдельной проверки и разрешения, без ослабления AppArmor.
+
+Доказательства: docs/SAAS_BOUND_KERNEL_OBSERVER_20261128.md.
