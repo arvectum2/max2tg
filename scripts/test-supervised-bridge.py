@@ -1,10 +1,34 @@
 #!/usr/bin/env python3
 """End-to-end synthetic recovery under the Docker supervisor; no network."""
-import argparse,json,tempfile,time,sys
+import argparse,json,tempfile,time,sys,subprocess
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from app.container_supervisor import OfflineContainerSupervisor,DockerBackend
 from app.lifecycle_reconcile import LifecycleReconciler
+
+def crash_worker(backend,*,name,cid,owner,wait_backoff):
+    """Test-only marker may kill its own Docker exec before it returns.
+
+    Never treat exit 137 from exec as proof of the intended worker crash.
+    Require exact owned container identity, exit 17, and no OOM.
+    """
+    def owned():
+        c=backend.inspect(name)
+        assert c is not None and c['Id']==cid
+        assert c['Config']['Labels'].get('max2tg.offline')==owner
+        return c['State']
+    assert owned()['Running'] is True
+    try:
+        backend.call('exec',cid,'python','-c',"from pathlib import Path;Path('/state/crash').touch()")
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode!=137:raise
+        # PID 1 may consume the marker and exit before exec can return.
+    wait_backoff()
+    state=owned()
+    assert state['Running'] is False and state['Status']=='exited'
+    assert state['ExitCode']==17 and state['OOMKilled'] is False
+    print('Intentional worker exit 17 independently verified',flush=True)
+
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--image',required=True);args=p.parse_args();d=DockerBackend();code=Path(__file__).resolve().parents[1];image=d.call('image','inspect','--format','{{.Id}}',args.image)
@@ -42,7 +66,7 @@ def main():
             print('Onboarding activation opened second channel and launched worker',flush=True)
             wait(lambda:all(s.row(x)['status']=='HEALTHY' for x in ids) and progress().get('ingress')=={'ACKED':2} and progress().get('egress')=={'SENT':2})
             aid=s.row(a)['cid'];bid=s.row(b)['cid'];print('Initial 2+2 deliveries confirmed',flush=True)
-            touch(aid,'/state/crash');wait(lambda:s.row(a)['status']=='BACKOFF');assert s.row(b)['status']=='HEALTHY'
+            crash_worker(d,name=s.name(a),cid=aid,owner=owner,wait_backoff=lambda:wait(lambda:s.row(a)['status']=='BACKOFF'));assert s.row(b)['status']=='HEALTHY'
             touch(gateway,'/registry/phase2');wait(lambda:progress().get('rows')=={'1':'ACKED','2':'ACKED','3':'RECEIVED','4':'ACKED'});print('Offline tenant retained RECEIVED; other tenant ACKED',flush=True)
             s.close();s=OfflineContainerSupervisor(tmp,image,code,clock=lambda:clock[0]);assert s.row(a)['attempts']==1;reconciler=LifecycleReconciler(s);clock[0]+=3
             wait(lambda:s.row(a)['status']=='HEALTHY' and progress().get('ingress')=={'ACKED':4});assert s.row(a)['cid']==aid and s.row(a)['attempts']==2 and s.row(b)['cid']==bid and s.row(b)['attempts']==1

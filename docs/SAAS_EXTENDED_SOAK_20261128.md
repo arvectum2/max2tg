@@ -30,3 +30,7 @@ ExtendedSoakEvidence now appends each newly observed effect to a private test-on
 24 targeted tests passed, including full 99840-effect deterministic append/finalization, journal under 8 MiB, no growing full JSON rewrite during emission, duplicate preservation, missing/extra/changed journal rejection, and no reuse. This is not 24 h elapsed acceptance.
 
 Full local regression after bounded evidence changes: ARC job 1a36af7f-12a6-4468-82f0-6701119d0ce2 exited 0; 1218 pytest passed, 17 Linux-only skipped (previously validated separately), 54 existing PTB warnings; Node syntax, structural Spec Kit and 8/8 checks passed. New real three-cycle CI and four-hour run still pending.
+
+## Four-hour dispatch
+
+PR #91 all eight checks passed; exact b4f77364e8b96f5104fefcb17ebc3b0cc4abb4e5 candidate merged, tree equality verified, main de89c6446a72016342eb6d93b6a745b7b4ddddc3. Operator continuation authorized the prepared synthetic acceptance. Existing hour workflow dispatched once with duration=four-hour on main; run 46183066246, created 2026-11-28T19:48:17Z, exact head confirmed, in_progress. https://github.com/arvectum2/max2tg/actions/runs/46183066246. No elapsed-duration result yet. GitHub Actions minutes consumed; remaining allowance not verified. No dedicated runner provisioned or personal runtime changes.
