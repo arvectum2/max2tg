@@ -8,7 +8,7 @@ from app.deployment_plan import build_plan,_verify_stopped,validate_bind_sources
 from app.container_supervisor import DockerBackend
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--image',required=True);p.add_argument('--native-volumes',action='store_true');p.add_argument('--load',type=int,choices=range(1,26));p.add_argument('--tenants',type=int,choices=(2,4,8,16,32,64),default=2);p.add_argument('--profile',action='store_true');p.add_argument('--long-poll',action='store_true');p.add_argument('--mixed',action='store_true');p.add_argument('--soak',action='store_true');p.add_argument('--hour-soak',action='store_true');p.add_argument('--storage-check',action='store_true');p.add_argument('--wal-maintenance',action='store_true');p.add_argument('--delay150',action='store_true');p.add_argument('--balanced',action='store_true');p.add_argument('--balanced-fault',action='store_true');p.add_argument('--reconcile-revoked',action='store_true');p.add_argument('--operator-lifecycle',action='store_true');p.add_argument('--operator-recovery',action='store_true');p.add_argument('--operator-backup',action='store_true');p.add_argument('--operator-restore',action='store_true');p.add_argument('--operator-sessions',action='store_true');p.add_argument('--account-binding',action='store_true');a=p.parse_args();
+    p=argparse.ArgumentParser();p.add_argument('--image',required=True);p.add_argument('--native-volumes',action='store_true');p.add_argument('--load',type=int,choices=range(1,26));p.add_argument('--tenants',type=int,choices=(2,4,8,16,32,64),default=2);p.add_argument('--profile',action='store_true');p.add_argument('--long-poll',action='store_true');p.add_argument('--mixed',action='store_true');p.add_argument('--soak',action='store_true');p.add_argument('--hour-soak',action='store_true');p.add_argument('--four-hour-soak',action='store_true');p.add_argument('--day-soak',action='store_true');p.add_argument('--storage-check',action='store_true');p.add_argument('--wal-maintenance',action='store_true');p.add_argument('--delay150',action='store_true');p.add_argument('--balanced',action='store_true');p.add_argument('--balanced-fault',action='store_true');p.add_argument('--reconcile-revoked',action='store_true');p.add_argument('--operator-lifecycle',action='store_true');p.add_argument('--operator-recovery',action='store_true');p.add_argument('--operator-backup',action='store_true');p.add_argument('--operator-restore',action='store_true');p.add_argument('--operator-sessions',action='store_true');p.add_argument('--account-binding',action='store_true');a=p.parse_args();
     if a.account_binding and not (a.native_volumes and a.tenants==2 and not (a.load or a.mixed or a.balanced_fault or a.operator_lifecycle)):p.error('Account binding requires separate two-session native fixture')
     if a.operator_sessions and not (a.operator_lifecycle and not a.operator_backup):p.error('Session operations require a separate stopped lifecycle fixture')
     if a.operator_restore and not a.operator_backup:p.error('Restore requires operator backup fixture')
@@ -21,7 +21,9 @@ def main():
     if (a.delay150 or a.balanced) and not a.balanced_fault and not (a.mixed and a.profile and a.long_poll and a.native_volumes):p.error('Experimental comparison requires native profiled mixed long polling')
     if a.storage_check and not a.mixed:p.error('Storage check requires mixed workload')
     if a.wal_maintenance and not (a.storage_check or a.soak):p.error('WAL candidate requires resource checkpoints')
-    if a.hour_soak and not (a.soak and a.tenants==4 and a.wal_maintenance and not a.balanced and not a.delay150):p.error('Hour soak requires four tenants, ordinary mixed soak and WAL maintenance')
+    if sum((a.hour_soak,a.four_hour_soak,a.day_soak))>1:p.error('Choose exactly one extended soak duration')
+    if (a.hour_soak or a.four_hour_soak or a.day_soak) and not (a.soak and a.tenants==4 and a.wal_maintenance and not a.balanced and not a.delay150):p.error('Extended soak requires four tenants, ordinary mixed soak and WAL maintenance')
+    if a.day_soak and sys.platform!='linux':p.error('Day soak requires a dedicated Linux runner')
     if a.soak and not a.mixed:p.error('Soak requires mixed workload')
     if a.mixed and (a.load or not (a.native_volumes and a.profile and a.long_poll)):p.error('Mixed requires native volumes, profile, long-poll and no load')
     if a.long_poll and not ((a.load or a.mixed) and a.profile):p.error('Long polling comparison requires profiled bounded load')
@@ -31,12 +33,19 @@ def main():
     if a.tenants==64 and not (a.balanced and a.delay150 and a.mixed and a.native_volumes and a.profile and a.long_poll and a.storage_check and a.wal_maintenance):p.error('64 requires paced delayed balanced workload with storage observations')
     ram_cap={32:2048,64:3584}.get(a.tenants,1024);cpu_cap={32:350,64:450}.get(a.tenants,250)
     d=DockerBackend()
-    if a.tenants>=32:
+    if a.tenants>=32 or a.four_hour_soak or a.day_soak:
         from app.load_metrics import _mib
         vm=int(d.call('info','--format','{{.MemTotal}}'))/2**20
         running=[json.loads(x) for x in d.call('stats','--no-stream','--format','{{json .}}').splitlines()]
         occupied=sum(_mib(x['MemUsage'].split('/')[0]) for x in running)
-        if vm<7000 or vm-occupied<(6144 if a.tenants==64 else 4096):raise RuntimeError('Insufficient sampled Docker VM headroom')
+        if a.tenants>=32:
+            if vm<7000 or vm-occupied<(6144 if a.tenants==64 else 4096):raise RuntimeError('Insufficient sampled Docker VM headroom')
+        else:
+            if vm<3500 or vm-occupied<2048:raise RuntimeError('Insufficient dedicated Docker headroom for extended soak')
+            import shutil
+            if shutil.disk_usage(Path.cwd()).free<4*2**30:raise RuntimeError('Insufficient workspace disk headroom for extended soak')
+            # The day runner must be dedicated; never share an existing live cohort.
+            if a.day_soak and running:raise RuntimeError('Day soak requires an otherwise empty Docker runner')
         print('COHORT PREFLIGHT '+json.dumps({'vm_mib':round(vm,1),'existing_sampled_mib':round(occupied,1),'test_sampled_cap_mib':ram_cap,'test_cpu_cap_percent':cpu_cap}),flush=True)
     code=Path(__file__).resolve().parents[1];image=d.call('image','inspect','--format','{{.Id}}',a.image);owner=secrets.token_hex(12);label='max2tg.placement='+owner
     with tempfile.TemporaryDirectory(prefix='runtime-',dir=code) as td:
@@ -84,6 +93,8 @@ def main():
                     if a.mixed:s['command'].append('mixed')
                     if a.soak:s['command'].append('soak')
                     if a.hour_soak:s['command'].append('hour-soak')
+                    if a.four_hour_soak:s['command'].append('four-hour-soak')
+                    if a.day_soak:s['command'].append('day-soak')
                     if a.delay150:s['command'].append('delay150')
                     if a.balanced_fault:s['command'].append('balanced-fault')
                 else:
@@ -279,12 +290,19 @@ def main():
                     samples.append({'resources':rows,'inbox':ledger(gateway,'/registry/inbox.sqlite3','telegram_ingress'),'egress':ledger(gateway,'/registry/telegram-egress.sqlite3','telegram_egress')})
                 def profiles(index):
                     targets={role:cid for role,cid in ids.items() if role!='broker'}
+                    # Extended runs may rotate the initial profile log out.
+                    # Read only the newly requested marker; the initial
+                    # snapshot is independently retained by this coordinator.
+                    extended=a.four_hour_soak or a.day_soak
+                    since=str(time.time()-1)
                     d.call('kill','--signal','USR1',*targets.values());snapshots={}
                     for role,cid in targets.items():
                         def read_snapshot():
-                            lines=[x for x in d.call('logs',cid).splitlines() if x.startswith('PROFILE SNAPSHOT ')]
-                            if len(lines)<index:return False
-                            assert len(lines)==index;snapshots[role]=json.loads(lines[-1].split('PROFILE SNAPSHOT ',1)[1]);return True
+                            raw=d.call('logs','--since',since,cid) if extended else d.call('logs',cid)
+                            lines=[x for x in raw.splitlines() if x.startswith('PROFILE SNAPSHOT ')]
+                            expected=1 if extended else index
+                            if len(lines)<expected:return False
+                            assert len(lines)==expected;snapshots[role]=json.loads(lines[-1].split('PROFILE SNAPSHOT ',1)[1]);return True
                         wait(read_snapshot,timeout=10)
                     return snapshots
                 sample();baseline=samples.pop()
@@ -293,7 +311,7 @@ def main():
                     from collections import Counter
                     from tests.synthetic_mixed_load import schedule,summarize
                     from app.stage_profile import aggregate_profiles
-                    cycles=40 if a.hour_soak else (2 if a.tenants==64 else 3) if a.soak else 1;waves=schedule(a.tenants,cycles);per=Counter(i for _,pairs in waves for i,j in pairs);n=sum(per.values());target=a.tenants+n
+                    cycles=960 if a.day_soak else 160 if a.four_hour_soak else 40 if a.hour_soak else (2 if a.tenants==64 else 3) if a.soak else 1;waves=schedule(a.tenants,cycles);per=Counter(i for _,pairs in waves for i,j in pairs);n=sum(per.values());target=a.tenants+n
                     def resources_snapshot():
                         by_role={}
                         for role,cid in ids.items():
@@ -312,14 +330,20 @@ def main():
                         print('MIXED PHASE ANCHOR '+json.dumps(counts()['mixed_phase_anchor'],sort_keys=True),flush=True)
                     observations=[];deadline=begin+105+90*(cycles-1)
                     while True:
-                        sample();last=samples[-1];result=counts()
+                        sample();last=samples[-1]
+                        if a.four_hour_soak or a.day_soak:
+                            # Do not copy the complete growing effect ledger
+                            # through Docker IPC every resource observation.
+                            result=json.loads(exec_py(broker,'import json;from pathlib import Path;v=json.loads(Path("/network/telegram/counts.json").read_text());print(json.dumps({"mixed_emitted":v.get("mixed_emitted",0)}))'))
+                        else:result=counts()
                         ready_count=int(exec_py(gateway,'from pathlib import Path;print(sum((p/"egress.sock").is_socket() for p in Path("/channels").iterdir()))'))
                         observations.append({'at':time.monotonic()-begin,'pending_in':sum(v for k,v in last['inbox'].items() if k!='ACKED'),'pending_out':sum(v for k,v in last['egress'].items() if k!='SENT'),'ready':ready_count})
                         if (a.soak or a.storage_check) and len(checkpoints)<=cycles and time.monotonic()-begin>=32+90*(len(checkpoints)-1):
                             if observations[-1]['pending_in']==observations[-1]['pending_out']==0 and ready_count==a.tenants:
                                 checkpoints.append({'at':round(time.monotonic()-begin,3),'roles':resources_snapshot()})
-                        if result.get('mixed_emitted')==2*n and last['inbox']=={'ACKED':target} and last['egress']=={'SENT':target}:break
+                        if result.get('mixed_emitted')==2*n and last['inbox']=={'ACKED':target} and last['egress']=={'SENT':target} and (not (a.four_hour_soak or a.day_soak) or time.monotonic()-begin>=90*cycles):break
                         if time.monotonic()>deadline:raise RuntimeError('Mixed workload did not drain')
+                    if a.four_hour_soak or a.day_soak:result=counts()
                     expected_max=[[i,f'incoming-{i}-0'] for i in range(a.tenants)]+[[i,f'mixed-in-{i}-{j}'] for _,pairs in waves for i,j in pairs]
                     expected_tg=[[-10000-i,f'outgoing-{i}'] for i in range(a.tenants)]+[[-10000-i,f'mixed-out-{i}-{j}'] for _,pairs in waves for i,j in pairs]
                     assert sorted(result['max'])==sorted(expected_max) and sorted(result['tg'])==sorted(expected_tg)

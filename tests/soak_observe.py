@@ -42,5 +42,13 @@ def summarize_resources(checkpoints,*,cycles):
     first=checkpoints[1]['roles'];last=checkpoints[-2]['roles']
     for role in roles:
         if last[role]['fds']-first[role]['fds']>8 or last[role]['sockets']-first[role]['sockets']>8 or last[role]['threads']-first[role]['threads']>2:raise ValueError('Idle descriptor/thread growth bound exceeded')
+    # Longer runs must also bound growth at every intermediate idle
+    # checkpoint, not merely compare endpoints after a possible leak subsides.
+    if cycles in (160,960):
+        for c in checkpoints[1:-1]:
+            for role in roles:
+                row=c['roles'][role]
+                if row['fds']-first[role]['fds']>8 or row['sockets']-first[role]['sockets']>8 or row['threads']-first[role]['threads']>2:
+                    raise ValueError('Intermediate idle descriptor/thread growth bound exceeded')
     totals=[{'at':c['at'],**{k:sum(r[k] for r in c['roles'].values()) for k in sorted(fields)}} for c in checkpoints]
     return {'checkpoints':totals,'max_idle_fd_growth_per_role':max(last[r]['fds']-first[r]['fds'] for r in roles),'max_idle_socket_growth_per_role':max(last[r]['sockets']-first[r]['sockets'] for r in roles),'max_idle_thread_growth_per_role':max(last[r]['threads']-first[r]['threads'] for r in roles)}
