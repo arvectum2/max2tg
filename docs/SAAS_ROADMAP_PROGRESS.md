@@ -76,7 +76,9 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [x] Реальный GenerationController без capabilities проверяет ядро через observer: два подтверждённых heartbeat, после чужой таблицы третий запрещён; реальный network-none Linux PASS (3/3 повторов); локальная регрессия 1207 PASS, 11 Linux-only отдельно PASS на Linux.
 - [x] PR #88: удалённый CI 6/6, объединён с main 89e6752.
 - [x] Подготовлена совместная приёмка настоящих наблюдателя, контроллера, брокера и CohortGuard: точная служба, private network, передача одного FD с проверкой peer credentials, два аварийных режима. Linux протокол 17/17, held-controller EOF/foreign 2/2, macOS pytest 1207 PASS (17 Linux-only отдельно PASS).
-- [ ] Совместный реальный systemd/cgroup прогон двух сценариев в dedicated hosted CI; локальная ВМ без изменений, guest privileged setup требует отдельного разрешения.
+- [x] Совместный реальный systemd/cgroup прогон 2/2 в hosted Linux, exact c5d77e0, job 141076674350: actual observer/controller/broker, по 4 свежих снимка, durable RETIRED, пустая группа, service removed. PR #89 9/9, main 272ef4f.
+- [x] Одноразовый stopped-only канал заранее утверждённой ротации, 4/4 реальных Linux сценария: успех, неверный grant, потеря stop evidence, потеря receipt.
+- [ ] Удалённая приёмка нового канала, интеграция с настоящим live controller и безопасной quiescence: права на live mutation не предоставлены.
 
 Доказательства: docs/SAAS_BOUND_KERNEL_OBSERVER_20261128.md.
 
