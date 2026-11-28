@@ -48,23 +48,50 @@ async def server(cert):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(cert + '/cert.pem', cert + '/key.pem')
 
-    async def echo(reader, writer):
+    await echo_server(ctx, [(ip,443) for ip in IPS]+[(IPS[0],80)],
+                      stop=lambda:asyncio.to_thread(sys.stdin.buffer.read,1))
+
+
+async def echo_server(ctx,addresses,*,stop,ready=None):
+    """Disposable echo server: abort owned transports before waiting for close.
+
+    TLS close_notify cannot be assumed to arrive after kernel pins expire.
+    Include handshake transports via Server.abort_clients on Python >=3.13;
+    on older versions bound handshake/shutdown timers at creation.
+    """
+    active=set()
+    tasks=set()
+    listeners=[]
+    async def echo(reader,writer):
+        task=asyncio.current_task()
+        active.add(writer);tasks.add(task)
         try:
-            while data := await reader.read(128):
+            while data:=await reader.read(128):
                 writer.write(data)
                 await writer.drain()
+        except (ConnectionError,ssl.SSLError):
+            pass
         finally:
-            writer.close()
-
-    listeners = [await asyncio.start_server(echo, ip, 443, ssl=ctx) for ip in IPS]
-    listeners.append(await asyncio.start_server(echo, IPS[0], 80))
-    print('MOCK READY', flush=True)
+            # This is a synthetic echo fixture, not a production TLS peer.
+            writer.transport.abort()
+            active.discard(writer);tasks.discard(task)
     try:
-        await asyncio.to_thread(sys.stdin.buffer.read, 1)
+        for ip,port in addresses:
+            kwargs={'ssl':ctx,'ssl_handshake_timeout':2,'ssl_shutdown_timeout':1} if port!=80 and ctx else {}
+            listeners.append(await asyncio.start_server(echo,ip,port,**kwargs))
+        if ready is None:print('MOCK READY',flush=True)
+        else:ready(listeners)
+        await stop()
     finally:
+        for listener in listeners:listener.close()
         for listener in listeners:
-            listener.close()
-            await listener.wait_closed()
+            abort=getattr(listener,'abort_clients',None)
+            if abort is not None:abort()
+        for writer in tuple(active):writer.transport.abort()
+        for task in tuple(tasks):task.cancel()
+        async with asyncio.timeout(3):
+            await asyncio.gather(*tuple(tasks),return_exceptions=True)
+            await asyncio.gather(*(listener.wait_closed() for listener in listeners))
 
 
 async def denied(ip, port):
@@ -217,7 +244,12 @@ def main(rotation=False, clients=False, journals=False, crash=False, recovery=Fa
         try:
             if mock is not None:
                 mock.stdin.close()
-                assert mock.wait(timeout=5) == 0
+                try:
+                    assert mock.wait(timeout=5)==0
+                except subprocess.TimeoutExpired:
+                    mock.kill()
+                    mock.wait(timeout=3)
+                    raise
                 out=mock.stdout.read()
                 if clients:
                     assert 'CLIENT EFFECTS PASS' in out
