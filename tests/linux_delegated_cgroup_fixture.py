@@ -4,6 +4,8 @@ Never touches other cgroups, never adopts an external PID, no live launch.
 The runner is outside the test subtree; only its own children enter it.
 """
 import asyncio
+import json
+import socket
 import os
 from pathlib import Path
 import re
@@ -32,12 +34,12 @@ def membership():
     return lines[0][3:]
 
 
-async def real_broker(progress_fd,gate,action):
+async def real_broker(progress_fd,gate,action,expiry=None):
     root=Path(gate).parent
     channels={'a'*24:root/'actual-max','telegram':root/'actual-tg'}
     for p in channels.values():p.mkdir(mode=0o700)
     pins=BrokerPins.parse({'max-text':['8.8.8.8'],'telegram':['9.9.9.9'],
-                           'expires_at':int(time.time())+60})
+                           'expires_at':expiry if expiry is not None else int(time.time())+60})
     # No external network in the private systemd service; even an
     # unexpected connection request cannot perform an outbound dial.
     async def deny_dial(*args,**kwargs):
@@ -54,6 +56,7 @@ async def real_broker(progress_fd,gate,action):
             await asyncio.sleep(.025)
         gate_event.set()
         await asyncio.wait_for(b.ready.wait(),2)
+        (root/'broker-ready').touch(exist_ok=False)
         deadline=time.monotonic()+20
         while time.monotonic()<deadline:
             if task.done():raise AssertionError('Actual broker stopped early')
@@ -68,7 +71,42 @@ async def real_broker(progress_fd,gate,action):
         await asyncio.gather(task,return_exceptions=True)
 
 
-def child(fd,progress_fd=None,gate=None,action="run",role="synthetic"):
+def observed_controller(progress_fd,gate,observer_fd,binding,expiry):
+    from app.generation_controller import GenerationController
+    from app.generation_ledger import GenerationLedger
+    from app.kernel_observer import ReadOnlyNamespace
+    from tests.linux_observed_controller_fixture import pins
+    root=Path(gate).parent
+    ledger_dir=root/'controller-ledger'
+    ledger_dir.mkdir(mode=0o700)
+    status=Path('/proc/self/status').read_text()
+    assert os.getuid()!=0 and all(f'{key}:\t0000000000000000' in status
+        for key in ('CapEff','CapPrm','CapBnd','CapInh','CapAmb'))
+    ns=ReadOnlyNamespace(socket.socket(fileno=observer_fd),expected=json.loads(binding))
+    failures=[]
+    try:
+        with GenerationLedger(ledger_dir,ns) as ledger:
+            ledger.initialize(pins(expiry),operator_approved=True)
+            controller=GenerationController(ledger,send=lambda _:None,receive=lambda:None,
+                stop_and_verify=lambda:failures.append(True) or False)
+            deadline=time.monotonic()+20
+            while time.monotonic()<deadline:
+                try:controller.renew_progress(progress_fd)
+                except EgressDenied:
+                    assert controller.failed and not ledger.usable and ledger.grant is None
+                    assert failures==[True]
+                    with (root/'controller-fenced').open('x') as marker:
+                        marker.write('observer_eof' if ns.failed else 'observer_foreign')
+                    # Keep progress writer and owned membership alive, without
+                    # any further renewal; external guard must retire the group.
+                    time.sleep(20)
+                    raise AssertionError('Fenced controller survived')
+                time.sleep(.1)
+            raise AssertionError('Observed controller survived')
+    finally:ns.close()
+
+
+def child(fd,progress_fd=None,gate=None,action="run",role="synthetic",*extra):
     # Move only this fixture child, through its inherited leaf directory FD.
     pfd=os.open('cgroup.procs',os.O_WRONLY|os.O_NOFOLLOW,dir_fd=fd)
     try:assert os.write(pfd,str(os.getpid()).encode())>0
@@ -80,7 +118,10 @@ def child(fd,progress_fd=None,gate=None,action="run",role="synthetic"):
         time.sleep(25)
         return
     if role=='broker':
-        asyncio.run(real_broker(progress_fd,gate,action))
+        asyncio.run(real_broker(progress_fd,gate,action,int(extra[0]) if extra else None))
+        return
+    if role=='observed':
+        observed_controller(progress_fd,gate,int(extra[0]),extra[1],int(extra[2]))
         return
     deadline=time.monotonic()+20
     while time.monotonic()<deadline:
@@ -95,8 +136,9 @@ def child(fd,progress_fd=None,gate=None,action="run",role="synthetic"):
     raise AssertionError('Guard failed to retire cohort')
 
 
-def main(unit,stalled=None):
-    assert stalled in (None,"controller","broker","controller_exit")
+def main(unit,stalled=None,observed=None):
+    assert stalled in (None,"controller","broker","controller_exit","observer_eof","observer_foreign")
+    assert (observed is not None)==(stalled in ("observer_eof","observer_foreign"))
     assert sys.platform=='linux' and os.getuid()!=0 and UNIT.fullmatch(unit)
     expected='/system.slice/'+unit
     assert membership()==expected
@@ -131,12 +173,20 @@ def main(unit,stalled=None):
                 fds+=(wr,)
                 action='stall' if name==stalled else 'exit' if stalled=='controller_exit' and name=='controller' else 'run'
                 extra=[str(wr),str(Path(anchor.name)/'admitted'),action,name]
+                if observed is not None:
+                    observer_sock,control,binding,expiry=observed
+                    if name=='controller':
+                        fds+=(observer_sock.fileno(),)
+                        extra=[str(wr),str(Path(anchor.name)/'admitted'),'run','observed',
+                               str(observer_sock.fileno()),json.dumps(binding),str(expiry)]
+                    else:extra.append(str(expiry))
             try:
                 p=subprocess.Popen([sys.executable,'-m','tests.linux_delegated_cgroup_fixture',
                     'child',str(leaf),*extra],pass_fds=fds,stdout=subprocess.PIPE,text=True)
             finally:
                 if wr is not None:os.close(wr)
             children.append(p)
+            if observed is not None and name=='controller':observer_sock.close()
             assert select.select([p.stdout],[],[],5)[0] and p.stdout.readline().strip()=='READY'
             assert p.poll() is None and _read(leaf,'cgroup.procs').splitlines()==[str(p.pid)]
         evidence=readback(cohort,expected=target)
@@ -162,7 +212,6 @@ def main(unit,stalled=None):
         if stalled:
             def admit():
                 assert owned()
-                import socket
                 for name,host in (('actual-max','api.oneme.ru'),('actual-tg','api.telegram.org')):
                     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
                         sock.settimeout(.5)
@@ -170,19 +219,27 @@ def main(unit,stalled=None):
                         sock.sendall(f'CONNECT {host}:443 HTTP/1.1\r\nHost: {host}\r\n\r\n'.encode())
                         assert b'403 Forbidden' in sock.recv(1024)
                 (Path(anchor.name)/'admitted').touch(exist_ok=False)
+                if observed is not None:
+                    deadline=time.monotonic()+.8
+                    while not (Path(anchor.name)/'broker-ready').exists():
+                        assert time.monotonic()<deadline
+                        time.sleep(.01)
+                    assert control.send(b'A')==1
                 return True
             guard=CohortGuard(retirement)
             result=asyncio.run(guard.monitor(controller_fd=progress['controller'],
                 broker_fd=progress['broker'],seconds=2,operator_approved=True,
                 verify_owned=owned,admit=admit))
             progress.clear() # monitor owns and closes both reader FDs
-            expected_reason={'controller':'EOF'} if stalled=='controller_exit' else {stalled:'LEASE_EXPIRED'}
+            expected_reason={'controller':'LEASE_EXPIRED'} if observed is not None else {'controller':'EOF'} if stalled=='controller_exit' else {stalled:'LEASE_EXPIRED'}
             assert result['reasons']==expected_reason
             assert result['state']=='RETIRED' and not result['live_launch_authorized']
             print('COHORT GUARD PASS: '+stalled+' progress expired, entire owned group retired',flush=True)
             evidence=journal.inspect()
+            if observed is not None:
+                assert (Path(anchor.name)/'controller-fenced').read_text()==stalled
+                print('OBSERVED CONTROLLER AND BROKER RETIRED PASS',flush=True)
             for name in ('actual-max','actual-tg'):
-                import socket
                 with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
                     sock.settimeout(.5)
                     try:sock.connect(str(Path(anchor.name)/name/'proxy.sock'))
@@ -231,5 +288,5 @@ def main(unit,stalled=None):
 if __name__=='__main__':
     if sys.argv[1]=='child':
         if len(sys.argv)==3:child(int(sys.argv[2]))
-        else:child(int(sys.argv[2]),int(sys.argv[3]),sys.argv[4],sys.argv[5],sys.argv[6])
+        else:child(int(sys.argv[2]),int(sys.argv[3]),sys.argv[4],sys.argv[5],sys.argv[6],*sys.argv[7:])
     else:main(sys.argv[1],sys.argv[2] if len(sys.argv)>2 else None)
