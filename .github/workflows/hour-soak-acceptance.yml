@@ -1,6 +1,12 @@
 name: Hour synthetic soak acceptance
 on:
   workflow_dispatch:
+    inputs:
+      duration:
+        description: Reviewed synthetic soak duration
+        type: choice
+        options: [hour, four-hour]
+        default: hour
 permissions:
   contents: read
 concurrency:
@@ -9,7 +15,7 @@ concurrency:
 jobs:
   hour-soak:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: ${{ inputs.duration == 'four-hour' && 270 || 75 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -19,7 +25,11 @@ jobs:
           python-version: '3.12'
       - name: Build exact source for synthetic acceptance
         run: docker build --pull --tag max2tg:hour-soak .
-      - name: Forty cycles, four tenants, native volumes, no live APIs
+      - name: Continuous synthetic load, four tenants, native volumes, no live APIs
+        env:
+          DURATION: ${{ inputs.duration }}
         run: |
+          set -eu
+          case "$DURATION" in hour) mode=--hour-soak;; four-hour) mode=--four-hour-soak;; *) exit 2;; esac
           python3 scripts/test-placed-runtime.py --image max2tg:hour-soak \
-            --native-volumes --tenants 4 --profile --long-poll --mixed --soak --hour-soak --wal-maintenance
+            --native-volumes --tenants 4 --profile --long-poll --mixed --soak "$mode" --wal-maintenance

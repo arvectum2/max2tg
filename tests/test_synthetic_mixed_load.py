@@ -75,3 +75,17 @@ def test_hour_soak_preserves_all_forty_idle_gates():
     with pytest.raises(ValueError):summarize(4,effects,verified,samples[:-1],cycles=40)
     with pytest.raises(ValueError):schedule(4,39)
     with pytest.raises(ValueError):schedule(16,40)
+
+
+@pytest.mark.parametrize('cycles,total,last',[(160,16640,14380),(960,99840,86380)])
+def test_extended_soak_preserves_unique_effects_and_every_idle_gate(cycles,total,last):
+    waves=schedule(4,cycles)
+    assert len(waves)==cycles*12 and waves[-1][0]==last
+    effects=[[f'mixed-{d}-{i}-{j}',.5,at+.5] for at,pairs in waves for i,j in pairs for d in ('in','out')]
+    assert len(effects)==total and len({r[0] for r in effects})==total
+    verified={str(i):[35+90*c for c in range(cycles)] for i in range(4)}
+    samples=[{'at':at+90*c,'pending_in':0,'pending_out':0,'ready':4} for c in range(cycles) for at in (35,45)]
+    assert summarize(4,effects,verified,samples,cycles=cycles)['messages']==total
+    with pytest.raises(ValueError):summarize(4,effects,verified,samples[:-1],cycles=cycles)
+    with pytest.raises(ValueError):schedule(4,cycles-1)
+    with pytest.raises(ValueError):schedule(16,cycles)
