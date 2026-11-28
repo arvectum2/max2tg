@@ -1,0 +1,49 @@
+name: Joint observed cohort acceptance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/joint-cohort-acceptance.yml'
+      - 'tests/linux_joint_cohort_fixture.py'
+      - 'tests/test_joint_cohort_bootstrap.py'
+      - 'tests/linux_delegated_cgroup_fixture.py'
+      - 'tests/linux_observed_controller_fixture.py'
+      - 'app/kernel_observer.py'
+      - 'app/generation_controller.py'
+      - 'app/generation_ledger.py'
+      - 'app/operator_pin_rotation.py'
+      - 'app/linux_namespace_gate.py'
+      - 'app/cgroup_readback.py'
+      - 'app/cgroup_retirement.py'
+      - 'app/cohort_guard.py'
+      - 'app/controller_lease.py'
+      - 'app/pinned_broker.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  observed-cohort:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install fixture dependencies on disposable runner
+        run: |
+          python -m pip install cryptography==50.0.2
+          sudo -n apt-get update -qq
+          sudo -n apt-get install --yes --no-install-recommends nftables iproute2 util-linux
+      - name: Check descriptor transfer and observation protocol
+        run: python -m unittest tests.test_joint_cohort_bootstrap tests.test_kernel_observer -v
+      - name: Retire exact admitted cohort on observer loss and foreign kernel policy
+        run: |
+          set -eu
+          for fault in observer_eof observer_foreign; do
+            case "$fault" in observer_eof) suffix=4;; observer_foreign) suffix=5;; esac
+            unit="max2tg-acceptance-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}${suffix}.service"
+            sudo -n "$(command -v python)" -B -m tests.linux_joint_cohort_fixture "$unit" "$(id -u)" "$(id -g)" "$fault"
+          done
