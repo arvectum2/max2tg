@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 from typing import Awaitable,Callable
 
 from app.telegram_inbox import TelegramInbox
@@ -96,6 +97,43 @@ class TelegramGatewayEngine:
         return results
 
 
+async def private_account_command(update,plane):
+    """Only a new direct private message can consume an invitation.
+
+    Trusted Telegram update metadata, not forwarded text or callback data,
+    supplies the actor. This adapter is offline until explicitly deployed.
+    """
+    chat=update.effective_chat
+    actor=update.effective_user
+    msg=update.message
+    if (chat is None or chat.type!="private" or actor is None or msg is None
+            or getattr(actor,'is_bot',False) or type(actor.id) is not int
+            or actor.id<=0 or chat.id!=actor.id
+            or getattr(getattr(msg,'from_user',None),'id',None)!=actor.id
+            or any(getattr(msg,k,None) for k in
+                ('forward_origin','forward_date','is_automatic_forward','sender_chat','via_bot'))
+            or not isinstance(msg.text,str) or len(msg.text)>300):
+        return
+    parts=msg.text.split()
+    if len(parts)==2 and parts[0]=="/start":
+        try:
+            plane.claim_owner(actor.id,parts[1])
+        except (ValueError,PermissionError):
+            await msg.reply_text("Приглашение недействительно или уже использовано.")
+        except sqlite3.Error:
+            # Never log the raw invitation or SQLite diagnostic here.
+            await msg.reply_text("Привязка временно недоступна. Повтори позже.")
+        else:
+            await msg.reply_text("Telegram подключён. MAX-сессия будет доступна после настройки.")
+    elif len(parts)==1 and parts[0] in ("/start","/status"):
+        sessions=plane.accessible_capsules(actor.id)
+        active=sum(row['desired_active']==1 for row in sessions)
+        await msg.reply_text(
+            "MAX2TG: сессий — "+str(len(sessions))+
+            ". Включены в конфигурации — "+str(active)+
+            ". Это не проверка соединения с MAX. Для привязки используй персональное приглашение.")
+
+
 def build_telegram_application(token:str,engine:TelegramGatewayEngine):
     """One PTB getUpdates consumer; caller must explicitly start it.
 
@@ -110,27 +148,8 @@ def build_telegram_application(token:str,engine:TelegramGatewayEngine):
     async def process(update,context):
         chat=update.effective_chat
         actor=update.effective_user
-        msg=update.effective_message
         if chat and chat.type=="private":
-            # Owner claims only in authenticated private chat. Never accept
-            # an onboarding claim posted in a group or forwarded text.
-            if not actor or int(chat.id)!=int(actor.id):
-                return
-            if msg is None or not getattr(msg,"text",None):
-                return
-            parts=msg.text.split(maxsplit=1)
-            if len(parts)==2 and parts[0].split("@")[0]=="/start":
-                try:
-                    engine.plane.claim_owner(actor.id,parts[1].strip())
-                except (ValueError,PermissionError):
-                    await msg.reply_text("Приглашение недействительно или уже использовано.")
-                else:
-                    await msg.reply_text("Telegram подключён. MAX-сессия будет доступна после настройки.")
-            elif msg.text.startswith("/start") or msg.text.startswith("/status"):
-                sessions=engine.plane.accessible_capsules(actor.id)
-                await msg.reply_text(
-                    "MAX2TG: подключено сессий — "+str(len(sessions))+
-                    ". Для привязки используй персональное приглашение.")
+            await private_account_command(update,engine.plane)
             return
         if chat is None or actor is None:
             return
