@@ -209,3 +209,8 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [x] Hosted Chromium sandbox prerequisite PASS ea9f4f9 (46287349229); two fresh profiles, actual PNG, synthetic input and normal closes.
 - [x] Synthetic cross-profile preview and one-use click PASS ca0f78d (46287644866); Node 7/7, no production relay or actual MAX login.
 - [ ] Real auth-window runtime, independent retirement, authenticated display and real Telegram/MАX acceptance; latest full CI pending. Day unchanged.
+
+- [x] Synthetic reserved browser lifecycle normal/cancel PASS (9ce0a87, 46288519344): actual SQLite grant/worker fence, real two sandboxed profiles, verified no residual live processes, durable RETIRED. 1346 pytest, 58 focused, Node 7/7.
+- [ ] Full exact CI #107/#108, independent crash/expiry and production authorization window/Telegram WebView, no live credentials. Day unchanged.
+
+Evidence: docs/SAAS_RESERVED_BROWSER_LIFECYCLE_20261129.md.
