@@ -126,12 +126,11 @@ async def private_account_command(update,plane):
         else:
             await msg.reply_text("Telegram подключён. MAX-сессия будет доступна после настройки.")
     elif len(parts)==1 and parts[0] in ("/start","/status"):
-        sessions=plane.accessible_capsules(actor.id)
-        active=sum(row['desired_active']==1 for row in sessions)
-        await msg.reply_text(
-            "MAX2TG: сессий — "+str(len(sessions))+
-            ". Включены в конфигурации — "+str(active)+
-            ". Это не проверка соединения с MAX. Для привязки используй персональное приглашение.")
+        from app.bot_account_menu import account_page
+        try:text,markup=account_page(plane,actor.id,'home' if parts[0]=='/start' else 'sessions')
+        except sqlite3.Error:
+            await msg.reply_text("Меню временно недоступно. Повтори позже.")
+        else:await msg.reply_text(text,reply_markup=markup)
 
 
 def build_telegram_application(token:str,engine:TelegramGatewayEngine):
@@ -148,6 +147,11 @@ def build_telegram_application(token:str,engine:TelegramGatewayEngine):
     async def process(update,context):
         chat=update.effective_chat
         actor=update.effective_user
+        query=getattr(update,'callback_query',None)
+        if query is not None and isinstance(query.data,str) and query.data.startswith('account:'):
+            from app.bot_account_menu import account_menu_callback
+            await account_menu_callback(update,engine.plane,bot_id=context.bot.id)
+            return
         if chat and chat.type=="private":
             await private_account_command(update,engine.plane)
             return
