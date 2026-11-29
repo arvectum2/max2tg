@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'app/miniapp_window_owner.py'
+      - 'app/miniapp_worker_fence.py'
+      - 'app/miniapp_window_lifecycle.py'
+      - 'tests/reserved_browser_fixture.py'
       - 'tests/browser-window-sandbox.test.js'
       - 'tests/browser-window-relay.js'
       - 'app/miniapp_ui/screen.css'
@@ -40,5 +43,5 @@ jobs:
               set -eu
               ip link set lo up
               exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2/home" TMPDIR="$2/tmp" DBUS_SESSION_BUS_ADDRESS="unix:path=$2/no-session-bus" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$2/no-system-bus" \
-                timeout --kill-after=5s 120s "$3" "$4" "$5"
+                timeout --kill-after=5s 120s /usr/bin/python3 -B -m tests.reserved_browser_fixture "$3" "$4" "$5"
             ' bash "$(id -un)" "$private" "$node" "$PWD/tests/browser-window-sandbox.test.js" "$chrome"

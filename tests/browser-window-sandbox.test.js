@@ -144,6 +144,14 @@ async function main() {
                 const replay=await page.evaluate("fetch('./click',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({x:60,y:45})}).then(r=>r.status)");
                 assert.equal(replay,403);
                 console.log("CROSS-PROFILE PNG DISPLAY AND ONE-USE SYNTHETIC CLICK PASS");
+                if(process.argv[3]==="--hold-for-cancel"){
+                    console.log("SYNTHETIC WINDOWS HELD FOR CANCELLATION");
+                    // A private inherited pipe, no external control endpoint.
+                    await new Promise(resolve=>{
+                        process.stdin.once("end",resolve);
+                        process.stdin.resume();
+                    });
+                }
             }
         } catch(err) {
             primary=err;
