@@ -50,7 +50,9 @@ def main():
         print('COHORT PREFLIGHT '+json.dumps({'vm_mib':round(vm,1),'existing_sampled_mib':round(occupied,1),'test_sampled_cap_mib':ram_cap,'test_cpu_cap_percent':cpu_cap}),flush=True)
     code=Path(__file__).resolve().parents[1];image=d.call('image','inspect','--format','{{.Id}}',a.image);owner=secrets.token_hex(12);label='max2tg.placement='+owner
     with tempfile.TemporaryDirectory(prefix='runtime-',dir=code) as td:
-        root=Path(td).resolve();fixture=root/'fixture';fixture.mkdir(mode=0o700);cert=root/'cert';cert.mkdir();subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=synthetic','-addext','subjectAltName=DNS:api.oneme.ru,DNS:api.telegram.org','-keyout',str(cert/'key.pem'),'-out',str(cert/'cert.pem')],check=True,capture_output=True);(cert/'key.pem').chmod(0o644)
+        root=Path(td).resolve();fixture=root/'fixture';fixture.mkdir(mode=0o700);cert=root/'cert';cert.mkdir()
+        from tests.soak_certificate import generate_certificate
+        generate_certificate(cert,day_soak=a.day_soak)
         plan=None;restore_plan=None;restore_owner=None;ids={};vol={};initname='m2tg-placement-'+owner+'-init';adminname='m2tg-placement-'+owner+'-receipt-admin'
         def bind(source,target,ro=True):return {'type':'bind','source':str(source),'target':target,'read_only':ro,'bind':{'create_host_path':False,'propagation':'rprivate'}}
         def exec_py(cid,source):return d.call('exec',cid,'python','-c',source)

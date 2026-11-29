@@ -139,3 +139,10 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] Реальные тестовые аккаунты и согласие не предоставлены.
 
 Доказательства: docs/SAAS_SUPERVISOR_LOSS_AND_ACCOUNT_LINK_20261129.md.
+
+- [x] PR #97 (9/9) и #98 (7/7) объединены, exact tested tree main e190b75; пятый реальный hosted сценарий supervisor SIGKILL PASS, внешняя systemd остановка 3 pidfds; durable RETIRED после гибели не заявлен.
+- [x] Docker 29.1.3 установлен по разрешению только в выделенной Ubuntu VM; cgroup2, ARM64, 3257 MiB available, 20 GiB free.
+- [x] Суточный синтетический сертификат 48 h вместо 24 h, проверка запаса >=90000 s; 27 целевых, 1259 pytest, Spec Kit 8/8; критерии нагрузки неизменны.
+- [ ] Гостевая ARM64 сборка и three-cycle rehearsal, затем day только после принятия 4 h и точного CI.
+
+Доказательства: docs/SAAS_DAY_PREPARATION_20261129.md.
