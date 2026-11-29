@@ -8,6 +8,7 @@ on:
       - 'tests/reserved_browser_fixture.py'
       - 'tests/browser_crash_fixture.py'
       - 'tests/browser_crash_observer.py'
+      - 'app/browser_deadline.py'
       - 'tests/browser-window-sandbox.test.js'
       - 'tests/browser-window-relay.js'
       - 'app/miniapp_ui/screen.css'
@@ -55,3 +56,4 @@ jobs:
           chrome=$(command -v google-chrome || command -v google-chrome-stable)
           if test -x /opt/google/chrome/chrome; then chrome=/opt/google/chrome/chrome; fi
           sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin timeout --kill-after=5s 100s /usr/bin/python3 -B -m tests.browser_crash_observer "$(id -un)" "$(command -v node)" "$PWD/tests/browser-window-sandbox.test.js" "$chrome"
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin timeout --kill-after=5s 100s /usr/bin/python3 -B -m tests.browser_crash_observer "$(id -un)" "$(command -v node)" "$PWD/tests/browser-window-sandbox.test.js" "$chrome" --deadline
