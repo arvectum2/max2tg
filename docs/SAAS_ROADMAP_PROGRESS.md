@@ -188,3 +188,9 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] Day soak active, 584 emitted/582 effects sampled, final=false; итог не заявлен.
 
 Доказательства: docs/SAAS_MINIAPP_REQUEST_LIFETIME_20261129.md.
+
+- [x] Stage 3: opt-in account UI в единственном SharedGatewayRuntime poller, общий API budget, приватные меню/claim/Mini App, checkpoint before side effects, bounded best-effort response; 57 targeted, 1335 full + отдельный timeout, Node 5/5.
+- [ ] Hosted CI, isolated transport wiring / deployment and actual isolated browser authorization remain open; no public bot.
+- [ ] Day soak active: 832/832 observed effects, final=false.
+
+Доказательства: docs/SAAS_MANAGED_ACCOUNT_UI_20261129.md.
