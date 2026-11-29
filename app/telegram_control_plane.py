@@ -87,29 +87,39 @@ class TelegramControlPlane:
         if not isinstance(code,str) or len(code)>256:
             raise ValueError("Invalid claim")
         digest=hashlib.sha256(code.encode()).hexdigest()
-        row=self.db.execute(
-            "SELECT user_id,expires_at,consumed_at FROM tg_claims WHERE code_hash=?",
-            (digest,)).fetchone()
-        if row is None or row["consumed_at"] is not None or row["expires_at"]<time.time():
-            raise ValueError("Claim expired or invalid")
-        with self.db:
+        # CapsuleRegistry uses isolation_level=None; a connection context
+        # manager alone does not start a transaction. Serialize the read,
+        # owner validation and single-use consumption across connections.
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            now=time.time()
+            row=self.db.execute(
+                "SELECT user_id,expires_at,consumed_at FROM tg_claims WHERE code_hash=?",
+                (digest,)).fetchone()
+            if row is None or row["consumed_at"] is not None or row["expires_at"]<=now:
+                raise ValueError("Claim expired or invalid")
             already=self.db.execute(
                 "SELECT user_id FROM tg_owners WHERE tg_user_id=?",(uid,)
             ).fetchone()
             if already and already["user_id"]!=row["user_id"]:
                 raise PermissionError("Telegram identity belongs to another account")
             other=self.db.execute(
-                "SELECT tg_user_id FROM tg_owners WHERE user_id=?",
-                (row["user_id"],)).fetchone()
+                "SELECT tg_user_id FROM tg_owners WHERE user_id=?",(row["user_id"],)
+            ).fetchone()
             if other and other["tg_user_id"]!=uid:
                 raise PermissionError("Account already has a Telegram owner")
-            self.db.execute(
-                "INSERT OR IGNORE INTO tg_owners(tg_user_id,user_id) VALUES(?,?)",
-                (uid,row["user_id"]))
-            self.db.execute(
-                "UPDATE tg_claims SET consumed_at=? WHERE code_hash=? AND consumed_at IS NULL",
-                (time.time(),digest))
-        return row["user_id"]
+            changed=self.db.execute(
+                "UPDATE tg_claims SET consumed_at=? WHERE code_hash=? AND consumed_at IS NULL AND expires_at>?",
+                (now,digest,now))
+            if changed.rowcount!=1:raise ValueError("Claim expired or invalid")
+            if already is None:
+                self.db.execute("INSERT INTO tg_owners(tg_user_id,user_id) VALUES(?,?)",
+                                (uid,row["user_id"]))
+            self.db.execute("COMMIT")
+            return row["user_id"]
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
 
     def owner(self,telegram_user:int | str) -> str | None:
         uid=self._user_id(telegram_user)

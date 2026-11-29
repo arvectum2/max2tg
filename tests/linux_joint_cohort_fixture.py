@@ -29,7 +29,7 @@ from tests.linux_live_cohort_fault_fixture import FAULTS as LIVE_FAULTS, crash_o
 from app.live_mutation_channel import LiveMutationOperator
 from tests.linux_live_rotation_fixture import candidate
 
-FAULTS=('observer_eof','observer_foreign')+LIVE_FAULTS
+FAULTS=('observer_eof','observer_foreign','supervisor_sigkill')+LIVE_FAULTS
 INT=array.array('i').itemsize
 
 
@@ -98,7 +98,7 @@ def supervisor(unit,path,parent_pid,fault):
                         nonce=control.recv(49).decode('ascii')
                         assert re.fullmatch('[0-9a-f]{48}',nonce)
                         cohort_main(unit,fault,live=(endpoint,control,binding,expiry,mutation,permit,nonce))
-            else:cohort_main(unit,fault,observed=(endpoint,control,binding,expiry))
+            else:cohort_main(unit,'observer_eof' if fault=='supervisor_sigkill' else fault,observed=(endpoint,control,binding,expiry))
 
 
 def show(unit,key):
@@ -176,6 +176,53 @@ def drive_live(control,handle,unit,folder,expiry,fault,*,local_owned=None):
         for s in (ob,oc,mu,mc,qu,qb):s.close()
 
 
+def kill_exact_supervisor(unit,handle,uid):
+    """Test the external systemd lifetime, not a dead supervisor's journal.
+
+    Hold pidfds for the exact already admitted supervisor and both owned
+    leaves. Only the supervisor receives the injected SIGKILL. systemd
+    must stop every descendant without restart or a cleanup command.
+    """
+    from contextlib import ExitStack
+    root=Path('/sys/fs/cgroup/system.slice')/unit
+    target=root/'max2tg-fixture'
+    assert show(unit,'KillMode')=='control-group'
+    assert show(unit,'Restart')=='no' and show(unit,'SendSIGKILL')=='yes'
+    handle.check()
+    pid=handle.pid
+    assert show(unit,'MainPID')==str(pid)
+    assert (root/'cgroup.procs').read_text().splitlines()==[str(pid)]
+    assert {p.name for p in root.iterdir() if p.is_dir()}=={'max2tg-fixture'}
+    assert {p.name for p in target.iterdir() if p.is_dir()}=={'controller','broker'}
+    assert not (target/'cgroup.procs').read_text().strip()
+    children=[]
+    for role in ('controller','broker'):
+        leaf=target/role
+        members=(leaf/'cgroup.procs').read_text().splitlines()
+        assert len(members)==1 and not any(p.is_dir() for p in leaf.iterdir())
+        child=int(members[0]);assert child>1 and child!=pid
+        info=Path(f'/proc/{child}/status').read_text()
+        assert int(info.split('PPid:')[1].splitlines()[0])==pid
+        assert set(info.split('Uid:')[1].splitlines()[0].split())=={str(uid)}
+        assert Path(f'/proc/{child}/cgroup').read_text().strip()=='0::/system.slice/'+unit+'/max2tg-fixture/'+role
+        children.append(child)
+    assert len(set(children))==2
+    with ExitStack() as stack:
+        fds=[]
+        for member in (pid,*children):
+            fd=os.pidfd_open(member);stack.callback(os.close,fd);fds.append(fd)
+        assert not select.select(fds,[],[],0)[0]
+        handle.check()
+        assert show(unit,'MainPID')==str(pid)
+        signal.pidfd_send_signal(fds[0],signal.SIGKILL)
+        remaining=set(fds);deadline=time.monotonic()+8
+        while remaining and time.monotonic()<deadline:
+            ready=select.select(list(remaining),[],[],max(0,deadline-time.monotonic()))[0]
+            remaining.difference_update(ready)
+        assert not remaining,'Systemd did not stop exact supervisor and descendants'
+    print('SUPERVISOR SIGKILL PASS: exact 3 pidfds exited; no explicit descendant kill',flush=True)
+
+
 def coordinator(unit,uid,gid,fault):
     assert sys.platform=='linux' and os.getuid()==0 and UNIT.fullmatch(unit)
     assert uid>0 and gid>0 and fault in FAULTS
@@ -192,6 +239,8 @@ def coordinator(unit,uid,gid,fault):
                     f'--property=User={uid}',f'--property=Group={gid}',
                     '--property=Delegate=yes','--property=NoNewPrivileges=yes',
                     '--property=CapabilityBoundingSet=','--property=PrivateNetwork=yes',
+                    '--property=KillMode=control-group','--property=Restart=no',
+                    '--property=SendSIGKILL=yes','--property=TimeoutStopSec=3s',
                     '--property=RuntimeMaxSec=45s','--property=TasksMax=16',
                     '--property=MemoryMax=128M','--property=CPUQuota=100%',
                     f'--property=WorkingDirectory={Path.cwd()}',
@@ -235,16 +284,22 @@ def coordinator(unit,uid,gid,fault):
                                         if fault=='observer_foreign':
                                             handle._nft(['add','table','inet','fixture_foreign'])
                                             observer.once()
+                                        if fault=='supervisor_sigkill':
+                                            kill_exact_supervisor(unit,handle,uid)
                                         observer.close()
                                         break
                                     observer.once();total+=1
                                     if admitted:post+=1
                             else:raise AssertionError('Joint fixture did not reach admitted fault')
                             assert admitted and total>=3 and post==1
-                    assert child.wait(timeout=10)==0
+                    result=child.wait(timeout=10)
+                    if fault=='supervisor_sigkill':assert result!=0
+                    else:assert result==0
                     assert show(unit,'LoadState')=='not-found'
                     assert not (Path('/sys/fs/cgroup/system.slice')/unit).exists()
                     print(f'JOINT OBSERVED COHORT PASS: {fault}; {total} fresh observations; service removed',flush=True)
+                    if fault=='supervisor_sigkill':
+                        print('SYSTEMD EXTERNAL RETIREMENT PASS: unit removed; durable RETIRED not certified after supervisor death',flush=True)
             finally:
                 if observer is not None:observer.close()
                 if handle is not None:handle.close()
