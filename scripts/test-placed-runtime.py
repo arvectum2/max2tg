@@ -461,18 +461,28 @@ def main():
                 print('BALANCED FAULT RESULT '+json.dumps({'cooldown_early_after_observation':0,'crash_during_send':True,'revoked_before_response':True,'other_tenant_parallel':True,'central_egress':out,'worker_b':ledger(workers[1],'/state/to-telegram.sqlite3','worker_telegram_intents'),'worker_a':ledger(workers[0],'/state/to-telegram.sqlite3','worker_telegram_intents'),'max_effects':len(result['max']),'tg_effects':len(result['tg'])},sort_keys=True),flush=True)
 
                 if a.reconcile_revoked:
-                    assert ledger(workers[0],'/state/to-telegram.sqlite3','worker_telegram_intents')=={'ACCEPTED':2,'SENT':1,'UNKNOWN':1}
                     d.call('stop','--time','5',gateway,workers[0]);assert all(d.inspect(plan['services'][role]['container_name'])['State']['Status']=='exited' for role in ('gateway','worker-'+sids[0]))
+                    # A valid online receipt can race revocation. Read both
+                    # stopped ledgers and require exact per-effect evidence.
+                    from tests.revoked_receipt_expectations import expected_pending
+                    def receipt_evidence():
+                        source='import sqlite3,json,sys;w=sqlite3.connect("file:/state/to-telegram.sqlite3?mode=ro",uri=True);c=sqlite3.connect("file:/registry/telegram-egress.sqlite3?mode=ro",uri=True);w.row_factory=c.row_factory=sqlite3.Row;print(json.dumps([[dict(r) for r in w.execute("SELECT * FROM worker_telegram_intents")],[dict(r) for r in c.execute("SELECT * FROM telegram_egress WHERE session_id=?",(sys.argv[1],))]]))'
+                        return json.loads(d.call('run','--rm','--name',adminname,'--network','none','--read-only','--pull','never','--user','65532:65532','--cap-drop','ALL','--security-opt','no-new-privileges','--label',label,'--mount',f'type=volume,source={vol["registry"]},target=/registry','--mount',f'type=volume,source={vol["state0"]},target=/state','--entrypoint','python',image,'-c',source,sids[0]))
+                    before_worker,before_central=receipt_evidence()
+                    expected=expected_pending(before_worker,before_central,sids[0])
+                    print('STOPPED RECEIPT EVIDENCE '+json.dumps({'pending':expected},sort_keys=True),flush=True)
                     def reconcile_admin(apply=False):
                         args=['run','--rm','--name',adminname,'--network','none','--read-only','--pull','never','--user','65532:65532','--cap-drop','ALL','--security-opt','no-new-privileges','--memory','256m','--pids-limit','64','--label',label,'--mount',f'type=volume,source={vol["registry"]},target=/registry','--mount',f'type=volume,source={vol["state0"]},target=/state','--entrypoint','python',image,'-m','app.revoked_receipts','--registry','/registry','--worker-state','/state','--sid',sids[0],'--provisioning-stopped']
                         return json.loads(d.call(*args,*(['--apply'] if apply else [])))
-                    expected={'SENT':1,'BLOCKED':1,'UNKNOWN':0,'unresolved':0}
                     assert reconcile_admin()==dict(expected,applied=False)
                     assert reconcile_admin(True)==dict(expected,applied=True)
                     assert reconcile_admin(True)=={'SENT':0,'BLOCKED':0,'UNKNOWN':0,'unresolved':0,'applied':True}
                     # Only synthetic stopped-worker state; separate read-only probe.
                     observed=json.loads(d.call('run','--rm','--name',adminname,'--network','none','--read-only','--pull','never','--user','65532:65532','--cap-drop','ALL','--label',label,'--mount',f'type=volume,source={vol["state0"]},target=/state','--entrypoint','python',image,'-c','import sqlite3,json;d=sqlite3.connect("file:/state/to-telegram.sqlite3?mode=ro",uri=True);print(json.dumps(dict(d.execute("SELECT status,count(*) FROM worker_telegram_intents GROUP BY status"))))'))
                     assert observed=={'SENT':2,'BLOCKED':1,'UNKNOWN':1}
+                    after_worker,after_central=receipt_evidence()
+                    assert sorted(after_central,key=lambda r:r['source_key'])==sorted(before_central,key=lambda r:r['source_key'])
+                    assert expected_pending(after_worker,after_central,sids[0],require_pending=False)=={'SENT':0,'BLOCKED':0,'UNKNOWN':0,'unresolved':0}
                     assert counts()['tg']==result['tg'] and counts()['max']==result['max']
                     print('REVOKED RECEIPTS RESULT '+json.dumps({'worker_a':observed,'central_receipt_counts':out,'external_effects_unchanged':True,'idempotent':True,'gateway_and_worker_stopped':True},sort_keys=True),flush=True)
 
