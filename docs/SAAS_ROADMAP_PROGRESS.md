@@ -113,3 +113,8 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [x] PR #94 mixed rehearsal PASS: 312/312 эффектов, 14 проверок на аккаунт, 18 idle, 253.696 s; CI 8/9. Отдельная Docker-проверка revoked receipts выявила отличающийся порядок online acknowledgement.
 - [x] Уточнена точная сверка остановленных worker/central ledger без подмены delivery/UNKNOWN или критериев 4 h; 21/21 тестов.
 - [ ] Повтор 4 h только после CI исправленной ревизии; исходный PR #94 не принят целиком.
+
+- [x] Единый одноразовый lifetime брокера до первого heartbeat: direct/guarded/leased не могут обойти ожидание, внешняя остановка/отмена закрывают reader; 6 новых, 58 целевых, 1250 pytest, 4/4 реальных Linux сценария.
+- [ ] CI отдельного кандидата single-admission lifetime; полный совместный live mutation ещё открыт.
+
+Доказательства: docs/SAAS_SINGLE_ADMISSION_LIFETIME_20261129.md.

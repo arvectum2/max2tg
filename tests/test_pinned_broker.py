@@ -288,3 +288,76 @@ async def test_uncooperative_dial_prevents_kernel_mutation(channels):
         release.set();stop.set()
         if inflight is not None:await asyncio.gather(inflight,return_exceptions=True)
         await asyncio.gather(service,return_exceptions=True)
+
+
+async def test_leased_wait_cannot_be_bypassed_by_another_entrypoint(channels):
+    import os
+    from app.controller_lease import renew
+    rd,wr=os.pipe();other_rd,other_wr=os.pipe()
+    b=PinnedBroker(pins(),channels)
+    stop=asyncio.Event()
+    task=asyncio.create_task(b.serve_leased(stop,lease_fd=rd,seconds=5))
+    try:
+        await asyncio.sleep(0)
+        assert b._used and b._lease is not None
+        with pytest.raises(PermissionError):await b.serve(asyncio.Event())
+        with pytest.raises(PermissionError):await b.serve_guarded(asyncio.Event(),lifeline_fd=other_rd)
+        with pytest.raises(PermissionError):await b.serve_leased(asyncio.Event(),lease_fd=other_rd,seconds=5)
+        # Denial must not consume a foreign descriptor.
+        os.fstat(other_rd)
+        assert not b.ready.is_set()
+        assert all(not (p/'proxy.sock').exists() for p in channels.values())
+        renew(wr);await asyncio.wait_for(b.ready.wait(),1)
+        stop.set();assert await asyncio.wait_for(task,1)==('STOPPED',None)
+    finally:
+        stop.set()
+        await asyncio.gather(task,return_exceptions=True)
+        os.close(wr);os.close(other_rd);os.close(other_wr)
+
+
+@pytest.mark.parametrize('pre_stopped',[True,False])
+async def test_leased_external_stop_does_not_wait_for_first_heartbeat(channels,pre_stopped):
+    import os
+    rd,wr=os.pipe()
+    b=PinnedBroker(pins(),channels);stop=asyncio.Event()
+    if pre_stopped:stop.set()
+    task=asyncio.create_task(b.serve_leased(stop,lease_fd=rd,seconds=30))
+    try:
+        await asyncio.sleep(0);stop.set()
+        assert await asyncio.wait_for(task,.5)==('STOPPED',None)
+        assert not b.ready.is_set()
+        assert all(not (p/'proxy.sock').exists() for p in channels.values())
+        with pytest.raises(OSError):os.fstat(rd)
+        with pytest.raises(PermissionError):await b.serve(asyncio.Event())
+    finally:
+        stop.set();await asyncio.gather(task,return_exceptions=True);os.close(wr)
+
+
+async def test_cancel_initial_lease_wait_consumes_service_and_closes_reader(channels):
+    import os
+    rd,wr=os.pipe()
+    b=PinnedBroker(pins(),channels);stop=asyncio.Event()
+    task=asyncio.create_task(b.serve_leased(stop,lease_fd=rd,seconds=30))
+    try:
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):await task
+        assert stop.is_set() and not b.ready.is_set()
+        assert all(not (p/'proxy.sock').exists() for p in channels.values())
+        with pytest.raises(OSError):os.fstat(rd)
+        with pytest.raises(PermissionError):await b.serve(asyncio.Event())
+    finally:
+        if not task.done():task.cancel()
+        await asyncio.gather(task,return_exceptions=True);os.close(wr)
+
+
+@pytest.mark.parametrize('method',['guarded','leased'])
+async def test_invalid_control_descriptor_consumes_lifetime(channels,method):
+    from app.egress_policy import EgressDenied
+    b=PinnedBroker(pins(),channels);stop=asyncio.Event()
+    with pytest.raises(EgressDenied):
+        if method=='guarded':await b.serve_guarded(stop,lifeline_fd=0)
+        else:await b.serve_leased(stop,lease_fd=0,seconds=2)
+    assert stop.is_set() and not b.ready.is_set()
+    with pytest.raises(PermissionError):await b.serve(asyncio.Event())
+    assert all(not (p/'proxy.sock').exists() for p in channels.values())
