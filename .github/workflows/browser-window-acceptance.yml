@@ -6,6 +6,8 @@ on:
       - 'app/miniapp_worker_fence.py'
       - 'app/miniapp_window_lifecycle.py'
       - 'tests/reserved_browser_fixture.py'
+      - 'tests/browser_crash_fixture.py'
+      - 'tests/browser_crash_observer.py'
       - 'tests/browser-window-sandbox.test.js'
       - 'tests/browser-window-relay.js'
       - 'app/miniapp_ui/screen.css'
@@ -45,3 +47,11 @@ jobs:
               exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2/home" TMPDIR="$2/tmp" DBUS_SESSION_BUS_ADDRESS="unix:path=$2/no-session-bus" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$2/no-system-bus" \
                 timeout --kill-after=5s 120s /usr/bin/python3 -B -m tests.reserved_browser_fixture "$3" "$4" "$5"
             ' bash "$(id -un)" "$private" "$node" "$PWD/tests/browser-window-sandbox.test.js" "$chrome"
+
+      - name: Verify independent containment of controller crash
+        shell: bash
+        run: |
+          set -euo pipefail
+          chrome=$(command -v google-chrome || command -v google-chrome-stable)
+          if test -x /opt/google/chrome/chrome; then chrome=/opt/google/chrome/chrome; fi
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin timeout --kill-after=5s 100s /usr/bin/python3 -B -m tests.browser_crash_observer "$(id -un)" "$(command -v node)" "$PWD/tests/browser-window-sandbox.test.js" "$chrome"
