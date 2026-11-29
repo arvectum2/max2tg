@@ -169,3 +169,10 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] CI menu candidate, integration into single managed shared poller, secure temporary MAX authorization and owner actions; no public bot yet.
 
 Доказательства: docs/SAAS_BOT_FIRST_UI_20261129.md.
+
+- [x] Повтор 4 h PASS: 16640/16640, 160 cycles, 640/640 окна, 14403.356 s, 303.27 MiB, 1265 idle, 796 проверок/tenant, cleanup PASS (46251682309).
+- [x] PR #102 6/6, exact main ce82419; владелец согласовал bot-first + Mini App для авторизации, дублирующий веб-кабинет исключён из initial scope, оригинальный source сохранён.
+- [x] Mini App: signed Telegram initData, exact actor/User/capsule, TTL 120 s, transactional one-use grant + replay prevention, 48 целевых тестов; browser launch denied.
+- [ ] HTTPS Mini App, managed shared poller, isolated browser authorization lifetime, реальная MAX авторизация; суточный запуск готов, не инициирован.
+
+Доказательства: docs/SAAS_MINIAPP_ADMISSION_20261129.md.
