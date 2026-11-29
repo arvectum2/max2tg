@@ -63,3 +63,6 @@ class BudgetedBot:
     async def get_updates(self,**kw):return await self.budget.call(self._bot.get_updates,metric="poll",**kw)
     async def send_message(self,*,before=None,**kw):return await self.budget.call(self._bot.send_message,before=before,metric="send",**kw)
     async def create_forum_topic(self,*,before=None,**kw):return await self.budget.call(self._bot.create_forum_topic,before=before,metric="topic",**kw)
+
+    async def answer_callback_query(self,**kw):return await self.budget.call(self._bot.answer_callback_query,metric="send",**kw)
+    async def edit_message_text(self,**kw):return await self.budget.call(self._bot.edit_message_text,metric="send",**kw)

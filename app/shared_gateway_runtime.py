@@ -30,11 +30,13 @@ async def remove_dead_socket(path):
     writer.close();await writer.wait_closed();raise RuntimeError('IPC listener already active')
 
 class SharedGatewayRuntime:
-    def __init__(self,registry,bot,*,channels=None,external_only=False,managed=False,profile=None,balanced=False):
+    def __init__(self,registry,bot,*,channels=None,external_only=False,managed=False,profile=None,balanced=False,account_ui_origin=None):
         if managed and (channels is None or not external_only):raise ValueError("Managed mode requires external dedicated channels")
         if balanced:
             from app.weighted_budget import WeightedBudget
             if not managed or not isinstance(bot,BudgetedBot) or not isinstance(bot.budget,WeightedBudget):raise ValueError("Explicit weighted managed budget required")
+        if account_ui_origin is not None and not managed:raise ValueError('Account UI requires managed shared budget')
+        self.account_ui=None
         self.balanced=balanced
         self.wal_maintenance=None;self.profile=profile;self.managed=managed;self._opened=set();self.bot_id=None;self.poll_failures=0
         self.registry=registry;self.bot=bot;self.lock=RuntimeLock(registry.root/'shared-gateway.lock')
@@ -50,6 +52,12 @@ class SharedGatewayRuntime:
                 if isinstance(bot,BudgetedBot) and bot.budget.db is not registry.db:raise PermissionError("Foreign budget")
                 self.bot=bot if isinstance(bot,BudgetedBot) else BudgetedBot(bot,TelegramBudget(registry.db,profile=profile))
             self.plane=TelegramControlPlane(registry)
+            if account_ui_origin is not None:
+                from app.miniapp_admission import MiniAppAdmission
+                from app.miniapp_entry import MiniAppEntry
+                from app.managed_account_ui import ManagedAccountUI
+                self.account_ui=ManagedAccountUI(self.plane,self.bot,
+                    miniapp=MiniAppEntry(MiniAppAdmission(self.plane),origin=account_ui_origin))
             self.provisioner=SharedTopicProvisioner(self.plane)
             # Bound the extra verification demand to at most four fixed,
             # pre-mounted channels. Large/weighted cohorts retain 21 s.
@@ -173,9 +181,16 @@ class SharedGatewayRuntime:
             if self.guard:
                 for u in raw:self.guard.observe(u)
             count=0;db=self.inbox.db;at=started(self.profile)
+            account_actions=[]
             db.execute('BEGIN IMMEDIATE')
             try:
                 for u in raw:
+                    if self.account_ui is not None:
+                        from app.managed_account_ui import classify,MAX_BATCH
+                        reserved,action=classify(u,self.bot_id)
+                        if reserved:
+                            if action is not None and len(account_actions)<MAX_BATCH:account_actions.append(action)
+                            continue
                     admitted=self.inbox.ingest(u)
                     if admitted is None:continue
                     uid,sid=admitted;count+=1
@@ -189,6 +204,7 @@ class SharedGatewayRuntime:
             if self.poll_failures:
                 self._invalidate_poll_leases()
                 self.poll_failures=0
+            if account_actions:await self.account_ui.dispatch(account_actions)
             return count
 
     async def drain_once(self):
