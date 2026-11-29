@@ -29,6 +29,12 @@ class MiniAppAdmission:
           proof TEXT PRIMARY KEY,
           expires REAL NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS miniapp_requests(
+          grant_hash TEXT PRIMARY KEY REFERENCES miniapp_grants(token_hash) ON DELETE CASCADE,
+          proof TEXT NOT NULL,
+          expires REAL NOT NULL,
+          state TEXT NOT NULL CHECK(state IN ('WAITING','CANCELLED'))
+        );
         """)
 
     def _eligible(self,actor,owner,sid):
@@ -53,7 +59,9 @@ class MiniAppAdmission:
         try:
             self._eligible(actor,owner,sid)
             now=self.clock();token=secrets.token_urlsafe(32)
+            self.db.execute('DELETE FROM miniapp_requests WHERE grant_hash IN (SELECT token_hash FROM miniapp_grants WHERE expires<=?)',(now,))
             self.db.execute('DELETE FROM miniapp_grants WHERE expires<=?',(now,))
+            self.db.execute("UPDATE miniapp_requests SET state='CANCELLED' WHERE state='WAITING' AND grant_hash IN (SELECT token_hash FROM miniapp_grants WHERE owner=? AND sid=?)",(owner,sid))
             # A new invitation invalidates all previous unredeemed ones
             # for this exact owned session, never another tenant.
             self.db.execute('DELETE FROM miniapp_grants WHERE owner=? AND sid=? AND consumed IS NULL',(owner,sid))
@@ -83,7 +91,39 @@ class MiniAppAdmission:
                 (identity.proof,identity.issued_at+MAX_AGE))
             changed=self.db.execute('UPDATE miniapp_grants SET consumed=? WHERE token_hash=? AND consumed IS NULL',(now,key))
             if changed.rowcount!=1:raise PermissionError('Invalid admission')
+            self.db.execute("INSERT INTO miniapp_requests VALUES(?,?,?,'WAITING')",
+                (key,identity.proof,min(row['expires'],identity.issued_at+MAX_AGE)))
             self.db.execute('COMMIT')
             return {'owner':row['owner'],'sid':row['sid'],'actor':identity.actor,
                     'identity_verified':True,'browser_launch_authorized':False}
+        except BaseException:self.db.execute('ROLLBACK');raise
+
+    def request_state(self,token,raw_init_data,bot_token,*,cancel=False):
+        """Bound status/cancel, not an operator claim or a browser lease.
+
+        Same signed proof and grant are required; no browser authority.
+        A fresh invitation invalidates any older pending request.
+        """
+        if type(cancel) is not bool or not isinstance(token,str) or not TOKEN.fullmatch(token):
+            raise PermissionError('Invalid admission')
+        identity=validate_init_data(raw_init_data,bot_token,now=self.clock())
+        key=hashlib.sha256(token.encode()).hexdigest()
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            now=self.clock()
+            row=self.db.execute("""SELECT g.actor,g.owner,g.sid,g.consumed,
+                       r.proof,r.expires,r.state
+                       FROM miniapp_requests r JOIN miniapp_grants g ON g.token_hash=r.grant_hash
+                       WHERE r.grant_hash=?""",(key,)).fetchone()
+            if (row is None or row['consumed'] is None or row['actor']!=str(identity.actor)
+                    or row['proof']!=identity.proof or row['expires']<=now
+                    or not 0<=now-identity.issued_at<=MAX_AGE):
+                raise PermissionError('Invalid admission')
+            self._eligible(identity.actor,row['owner'],row['sid'])
+            state=row['state']
+            if cancel and state=='WAITING':
+                self.db.execute("UPDATE miniapp_requests SET state='CANCELLED' WHERE grant_hash=?",(key,))
+                state='CANCELLED'
+            self.db.execute('COMMIT')
+            return state
         except BaseException:self.db.execute('ROLLBACK');raise

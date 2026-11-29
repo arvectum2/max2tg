@@ -37,7 +37,8 @@ def build_miniapp_http(entry,bot_token):
         path=env.get('PATH_INFO');method=env.get('REQUEST_METHOD')
         if method=='GET' and path in assets:
             content_type,body=assets[path];return send(200,body,content_type)
-        if method!='POST' or path!='/miniapp/redeem':return send(404,denied)
+        actions={'/miniapp/redeem':'redeem','/miniapp/status':'status','/miniapp/cancel':'cancel'}
+        if method!='POST' or path not in actions:return send(404,denied)
         if env.get('HTTP_ORIGIN')!=entry.origin or env.get('CONTENT_TYPE')!='application/json':
             return send(403,denied)
         try:
@@ -51,6 +52,6 @@ def build_miniapp_http(entry,bot_token):
         except (ValueError,KeyError,OSError,TypeError):
             return send(400,denied)
         code,result=redeem_request(entry,bot_token,origin=env['HTTP_ORIGIN'],
-            content_type=env['CONTENT_TYPE'],body=body)
+            content_type=env['CONTENT_TYPE'],body=body,action=actions[path])
         return send(code,result)
     return application

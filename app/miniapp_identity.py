@@ -55,5 +55,5 @@ def validate_init_data(raw,bot_token,*,now=None):
         if type(actor) is not int or not 0<actor<2**63 or user.get('is_bot',False) is not False:
             raise ValueError()
         return MiniAppIdentity(actor,received,issued)
-    except (ValueError,TypeError,KeyError,UnicodeError,OverflowError):
+    except (ValueError,TypeError,KeyError,UnicodeError,OverflowError,RecursionError):
         raise PermissionError('Invalid or expired Telegram identity') from None

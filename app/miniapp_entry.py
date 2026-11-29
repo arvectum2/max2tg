@@ -51,14 +51,14 @@ def _unique(pairs):
     return result
 
 
-def redeem_request(entry,bot_token,*,origin,content_type,body):
+def redeem_request(entry,bot_token,*,origin,content_type,body,action="redeem"):
     """Transport-independent JSON boundary, no HTTP listener by default.
 
     Caller must enforce HTTPS, body cap before read, rate limits and no
     request/response body logging. Origin is an additional check, not auth.
     """
     denied={'status':'denied','browser_launch_authorized':False}
-    if origin!=entry.origin or content_type!='application/json':
+    if action not in ('redeem','status','cancel') or origin!=entry.origin or content_type!='application/json':
         return 403,denied
     try:
         if not isinstance(body,bytes) or not 1<=len(body)<=MAX_BODY:raise ValueError()
@@ -66,11 +66,15 @@ def redeem_request(entry,bot_token,*,origin,content_type,body):
         if type(data) is not dict or set(data)!={'grant','initData'}:raise ValueError()
         if not isinstance(data['grant'],str) or not TOKEN.fullmatch(data['grant']):raise ValueError()
         if not isinstance(data['initData'],str):raise ValueError()
-        result=entry.admission.redeem(data['grant'],data['initData'],bot_token)
-        if result['identity_verified'] is not True or result['browser_launch_authorized'] is not False:
-            raise PermissionError()
+        if action=='redeem':
+            result=entry.admission.redeem(data['grant'],data['initData'],bot_token)
+            if result['identity_verified'] is not True or result['browser_launch_authorized'] is not False:
+                raise PermissionError()
+            state='WAITING'
+        else:
+            state=entry.admission.request_state(data['grant'],data['initData'],bot_token,cancel=action=='cancel')
     except (PermissionError,KeyError,ValueError,TypeError,UnicodeError,RecursionError):
         return 403,denied
     except sqlite3.Error:
         return 503,{'status':'unavailable','browser_launch_authorized':False}
-    return 200,{'status':'identity_verified','browser_launch_authorized':False}
+    return 200,{'status':'identity_verified','request_state':state,'browser_launch_authorized':False}
