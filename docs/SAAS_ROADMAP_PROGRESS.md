@@ -194,3 +194,10 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] Day soak active: 832/832 observed effects, final=false.
 
 Доказательства: docs/SAAS_MANAGED_ACCOUNT_UI_20261129.md.
+
+- [x] PR #103–106 26/26 hosted CI, exact trees merged main 024db0a.
+- [x] WindowOwner: exact single-use reservation, monotonic bound, durable STOPPING/RETIRED, failed teardown blocks reuse; 53 focused, 1341 pytest, Node 5/5.
+- [ ] Real browser prerequisite HOLD: local Chromium/Firefox sandbox failure; hosted isolated synthetic browser workflow added, result pending. No sandbox bypass. Actual browser/worker exclusion integration, secure window transport and MAX login remain open.
+- [ ] Day soak running, 2912/2912 effects sampled, final=false.
+
+Доказательства: docs/SAAS_AUTH_WINDOW_OWNER_20261129.md.
