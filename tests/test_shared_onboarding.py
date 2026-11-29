@@ -124,3 +124,77 @@ async def test_provisioning_write_fence_holds_across_await(tmp_path):
         finally:lock.close()
         assert r.get(sid)['desired_active']==0 and len(r.list_capsules())==1
     finally:r.close()
+
+
+@pytest.mark.asyncio
+async def test_existing_linked_user_resumes_same_first_capsule(tmp_path):
+    r=CapsuleRegistry(tmp_path/'registry');o=SharedOnboarding(r)
+    try:
+        owner=r.create_account();o.plane.claim_owner(ACTOR,o.plane.generate_claim(owner))
+        with pytest.raises(PermissionError):o.reserve(REQ,ACTOR,FORUM)
+        sid=o.reserve_linked(REQ,ACTOR,FORUM,owner=owner)
+        assert o.reserve_linked(REQ,ACTOR,FORUM,owner=owner)==sid
+        assert r.get(sid)['user_id']==owner
+        assert r.db.execute('SELECT COUNT(*) FROM accounts').fetchone()[0]==1
+        assert len(r.list_capsules())==1
+        assert o.row(REQ)['stage']=='RESERVED'
+        assert not r.get(sid)['desired_active'] and o.plane.route_group(FORUM,ACTOR) is None
+        with pytest.raises(PermissionError):await o.activate(REQ,bot(),check=lambda *_:True)
+        await o.verify_forum(REQ,bot())
+        o.confirm_provisioned(REQ,check=lambda *_:True)
+        await o.activate(REQ,bot(),check=lambda *_:True)
+        assert o.plane.route_group(FORUM,ACTOR)==sid
+        o.revoke(REQ)
+        assert o.reserve_linked(REQ,ACTOR,FORUM,owner=owner)==sid
+        with pytest.raises(PermissionError):await o.activate(REQ,bot(),check=lambda *_:True)
+        assert not r.get(sid)['desired_active']
+    finally:r.close()
+
+
+def test_linked_reservation_rejects_wrong_owner_and_existing_capsule(tmp_path):
+    r=CapsuleRegistry(tmp_path/'registry');o=SharedOnboarding(r)
+    try:
+        owner=r.create_account();foreign=r.create_account()
+        o.plane.claim_owner(ACTOR,o.plane.generate_claim(owner))
+        for actor,claimed in ((ACTOR,foreign),(202,owner)):
+            with pytest.raises(PermissionError):o.reserve_linked(REQ,actor,FORUM,owner=claimed)
+        assert r.list_capsules()==[]
+        r.create_capsule(owner)
+        with pytest.raises(PermissionError):o.reserve_linked(REQ,ACTOR,FORUM,owner=owner)
+        assert len(r.list_capsules())==1 and o.plane.route_group(FORUM,ACTOR) is None
+    finally:r.close()
+
+
+def test_linked_reservation_rolls_back_without_losing_existing_owner(tmp_path,monkeypatch):
+    r=CapsuleRegistry(tmp_path/'registry');o=SharedOnboarding(r)
+    try:
+        owner=r.create_account();o.plane.claim_owner(ACTOR,o.plane.generate_claim(owner))
+        with monkeypatch.context() as m:
+            def fail(*args):raise OSError('synthetic')
+            m.setattr(o.plane,'bind_forum',fail)
+            with pytest.raises(OSError):o.reserve_linked(REQ,ACTOR,FORUM,owner=owner)
+        assert r.list_capsules()==[] and o.plane.owner(ACTOR)==owner
+        assert r.db.execute('SELECT COUNT(*) FROM accounts').fetchone()[0]==1
+        assert r.get(o.reserve_linked(REQ,ACTOR,FORUM,owner=owner))['user_id']==owner
+    finally:r.close()
+
+
+def test_concurrent_linked_reservation_does_not_duplicate_user_or_capsule(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    r=CapsuleRegistry(tmp_path/'registry');o=SharedOnboarding(r)
+    try:
+        owner=r.create_account();o.plane.claim_owner(ACTOR,o.plane.generate_claim(owner))
+        barrier=Barrier(2)
+        def attempt(req):
+            reg=CapsuleRegistry(r.root)
+            try:
+                other=SharedOnboarding(reg);barrier.wait(timeout=5)
+                try:return other.reserve_linked(req,ACTOR,FORUM,owner=owner)
+                except PermissionError:return None
+            finally:reg.close()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            result=list(pool.map(attempt,(REQ,'b'*24)))
+        assert sum(s is not None for s in result)==1
+        assert len(r.list_capsules())==1 and r.db.execute('SELECT COUNT(*) FROM accounts').fetchone()[0]==1
+    finally:r.close()
