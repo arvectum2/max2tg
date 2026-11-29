@@ -7,7 +7,7 @@ const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname,"../app/miniapp_ui/entry.js"),"utf8");
 
 function screen({hash="#m2tg_grant="+ "a".repeat(43),proof="synthetic-proof",telegram=true,reply=null}={}) {
-    const elements = Object.fromEntries(["status","verify","close"].map(id=>[id,{
+    const elements = Object.fromEntries(["status","verify","close","refresh","cancel"].map(id=>[id,{
         disabled:true,textContent:"",events:{},addEventListener(event,fn){this.events[event]=fn;}
     }]));
     let closed=0,ready=0;
@@ -19,7 +19,7 @@ function screen({hash="#m2tg_grant="+ "a".repeat(43),proof="synthetic-proof",tel
         URLSearchParams,location:{hash},
         fetch:async (url,options)=>{
             requests.push({url,options});
-            return reply?await reply():{ok:true,json:async()=>({status:"identity_verified",browser_launch_authorized:false})};
+            return reply?await reply():{ok:true,json:async()=>({status:"identity_verified",request_state:"WAITING",browser_launch_authorized:false})};
         }
     });
     return {elements,requests,get closed(){return closed},get ready(){return ready}};
@@ -54,4 +54,20 @@ test("unexpected browser permission is not success",async()=>{
     const s=screen({reply:async()=>({ok:true,json:async()=>({status:"identity_verified",browser_launch_authorized:true})})});
     await s.elements.verify.events.click();
     assert.match(s.elements.status.textContent,/не подтверждён/);
+});
+
+test("pending request can be checked and cancelled explicitly",async()=>{
+    let i=0;
+    const s=screen({reply:async()=>({ok:true,json:async()=>({
+        status:"identity_verified",request_state:++i===3?"CANCELLED":"WAITING",
+        browser_launch_authorized:false
+    })})});
+    await s.elements.verify.events.click();
+    assert.equal(s.elements.cancel.disabled,false);
+    await s.elements.refresh.events.click();
+    await s.elements.cancel.events.click();
+    await s.elements.cancel.events.click();
+    assert.deepEqual(s.requests.map(x=>x.url),["/miniapp/redeem","/miniapp/status","/miniapp/cancel"]);
+    assert.equal(s.elements.cancel.disabled,true);
+    assert.match(s.elements.status.textContent,/заявка отменена/i);
 });

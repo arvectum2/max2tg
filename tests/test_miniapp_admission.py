@@ -112,3 +112,49 @@ def test_concurrent_redemption_exactly_one(store):
     with ThreadPoolExecutor(max_workers=2) as pool:results=list(pool.map(attempt,range(2)))
     assert sum(x is not None for x in results)==1
     assert r.db.execute('SELECT COUNT(*) FROM miniapp_used_proofs').fetchone()[0]==1
+
+
+def test_pending_request_exact_proof_and_terminal_cancel(store):
+    r,p,a,users=store;token=a.issue(*users[0])
+    with pytest.raises(PermissionError):a.request_state(token,signed(),BOT)
+    a.redeem(token,signed(),BOT)
+    assert a.request_state(token,signed(),BOT)=='WAITING'
+    for proof in (signed(222),signed(query_id='different')):
+        with pytest.raises(PermissionError):a.request_state(token,proof,BOT,cancel=True)
+    assert a.request_state(token,signed(),BOT,cancel=True)=='CANCELLED'
+    assert a.request_state(token,signed(),BOT)=='CANCELLED'
+    assert a.request_state(token,signed(),BOT,cancel=True)=='CANCELLED'
+    assert not r.get(users[0][2])['desired_active']
+    with pytest.raises(PermissionError):a.redeem(token,signed(),BOT)
+
+
+def test_reissue_cancels_old_pending_request(store):
+    r,p,a,users=store;first=a.issue(*users[0]);a.redeem(first,signed(),BOT)
+    second=a.issue(*users[0]);a.redeem(second,signed(query_id='new'),BOT)
+    assert a.request_state(first,signed(),BOT)=='CANCELLED'
+    assert a.request_state(second,signed(query_id='new'),BOT)=='WAITING'
+    a.clock=lambda:NOW+120
+    with pytest.raises(PermissionError):a.request_state(second,signed(query_id='new'),BOT)
+
+
+def test_pending_request_survives_restart_and_checks_current_eligibility(store):
+    r,p,a,users=store;token=a.issue(*users[0]);a.redeem(token,signed(),BOT)
+    reg=CapsuleRegistry(r.root)
+    try:
+        other=MiniAppAdmission(TelegramControlPlane(reg),clock=lambda:NOW)
+        assert other.request_state(token,signed(),BOT)=='WAITING'
+        r.db.execute("UPDATE capsules SET desired_active=1 WHERE session_id=?",(users[0][2],))
+        with pytest.raises(PermissionError):other.request_state(token,signed(),BOT)
+    finally:reg.close()
+
+
+def test_request_insert_failure_rolls_back_redemption(store):
+    import sqlite3
+    r,p,a,users=store;token=a.issue(*users[0])
+    r.db.execute("CREATE TRIGGER fail_request BEFORE INSERT ON miniapp_requests BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+    with pytest.raises(sqlite3.IntegrityError):a.redeem(token,signed(),BOT)
+    assert r.db.execute('SELECT consumed FROM miniapp_grants').fetchone()[0] is None
+    assert r.db.execute('SELECT COUNT(*) FROM miniapp_used_proofs').fetchone()[0]==0
+    r.db.execute('DROP TRIGGER fail_request')
+    a.redeem(token,signed(),BOT)
+    assert a.request_state(token,signed(),BOT)=='WAITING'

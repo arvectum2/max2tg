@@ -182,3 +182,9 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] CI кандидата, реальная совместимость Telegram WebView, интеграция общего poller, изолированное окно MAX, фактическая авторизация.
 
 Доказательства: docs/SAAS_MINIAPP_ENTRY_AND_DAY_START_20261129.md.
+
+- [x] Mini App: атомарное создание ожидающей заявки, проверка состояния и отмена по исходному signed proof/grant, TTL <=120 s, повторное приглашение отзывает старую заявку; 67 targeted, 5 Node, 1321 pytest.
+- [ ] Hosted CI; реальная browser lifetime/isolated owner, общий poller, Telegram WebView и MAX acceptance.
+- [ ] Day soak active, 584 emitted/582 effects sampled, final=false; итог не заявлен.
+
+Доказательства: docs/SAAS_MINIAPP_REQUEST_LIFETIME_20261129.md.

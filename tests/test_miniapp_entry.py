@@ -44,7 +44,7 @@ def test_redemption_only_signed_actor_and_no_authority(store):
             body=json.dumps({'grant':token,'initData':proof}).encode())
     assert post(signed(222))[0]==403
     assert post(signed(),origin='https://other.example.test')[0]==403
-    assert post(signed())==(200,{'status':'identity_verified','browser_launch_authorized':False})
+    assert post(signed())==(200,{'status':'identity_verified','request_state':'WAITING','browser_launch_authorized':False})
     assert post(signed())[0]==403
     assert not r.get(users[0][2])['desired_active']
 
@@ -72,6 +72,10 @@ def test_http_real_wsgi_boundary(store):
     assert call(body=b'{"grant":"x","grant":"y","initData":"z"}')[0]=='403 Forbidden'
     assert call(body=body)[0]=='200 OK'
     assert call(body=body)[0]=='403 Forbidden'
+    assert json.loads(call('/miniapp/status',body=body)[2])['request_state']=='WAITING'
+    assert call('/miniapp/cancel',body=body,HTTP_ORIGIN='https://wrong.example.test')[0]=='403 Forbidden'
+    assert json.loads(call('/miniapp/cancel',body=body)[2])['request_state']=='CANCELLED'
+    assert json.loads(call('/miniapp/status',body=body)[2])['request_state']=='CANCELLED'
     assert call('/miniapp/browser',body=b'{}')[0]=='404 Not Found'
 
 
