@@ -37,6 +37,6 @@ jobs:
             /bin/bash -c '
               set -eu
               ip link set lo up
-              exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2/home" TMPDIR="$2/tmp" \
+              exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2/home" TMPDIR="$2/tmp" DBUS_SESSION_BUS_ADDRESS="unix:path=$2/no-session-bus" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$2/no-system-bus" \
                 timeout --kill-after=5s 120s "$3" "$4" "$5"
             ' bash "$(id -un)" "$private" "$node" "$PWD/tests/browser-window-sandbox.test.js" "$chrome"

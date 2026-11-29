@@ -12,11 +12,11 @@ const {setTimeout:delay} = require("node:timers/promises");
 
 class Browser {
     constructor(profile,chrome) {
-        this.seq=0;this.pending=new Map();this.buffer="";this.diagnostic="";this.exitResult=null;
+        this.seq=0;this.pending=new Map();this.buffer="";this.diagnostic="";this.exitResult=null;this.receivedBytes=0;
         this.child=spawn(chrome,[
             "--headless","--remote-debugging-pipe","--no-first-run",
             "--no-default-browser-check","--disable-background-networking",
-            "--disable-component-update","--disable-sync",
+            "--disable-component-update","--disable-sync","--disable-gpu",
             "--window-size=800,600","--user-data-dir="+profile,"about:blank"
         ],{stdio:["ignore","ignore","pipe","pipe","pipe"],env:process.env});
         this.exited=new Promise(resolve=>{
@@ -27,6 +27,7 @@ class Browser {
         this.child.stdio[4].setEncoding("utf8");
         this.child.stdio[4].on("error",()=>{});
         this.child.stdio[4].on("data",chunk=>{
+            this.receivedBytes+=Buffer.byteLength(chunk);
             this.buffer+=chunk;
             assert(this.buffer.length<8*1024*1024,"bounded synthetic CDP frame");
             let end;
@@ -42,11 +43,11 @@ class Browser {
             this.pending.clear();
         });
     }
-    call(method,params={},sessionId) {
+    call(method,params={},sessionId,timeout=5000) {
         if(this.exitResult)return Promise.reject(Error("Browser exited: "+JSON.stringify(this.exitResult)));
         const id=++this.seq;
         return new Promise((resolve,reject)=>{
-            const timer=setTimeout(()=>{this.pending.delete(id);reject(Error("Synthetic CDP timeout: "+method))},5000);
+            const timer=setTimeout(()=>{this.pending.delete(id);reject(Error("Synthetic CDP timeout: "+method))},timeout);
             this.pending.set(id,{resolve,reject,timer});
             this.child.stdio[3].write(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})})+"\0");
         });
@@ -96,7 +97,7 @@ async function main() {
         let primary;
         try {
             console.log("BROWSER START",name);
-            const version=await browser.call("Browser.getVersion");assert(version.product.includes("Chrome"));
+            const version=await browser.call("Browser.getVersion",{},undefined,20000);assert(version.product.includes("Chrome"));
             console.log("BROWSER PROTOCOL PASS",name,version.product);
             const page=await browser.page();
             await visit(page,"chrome://sandbox/","document.body && document.body.innerText.includes('sandboxed')");
@@ -116,7 +117,7 @@ async function main() {
             console.log("SYNTHETIC SANDBOXED WINDOW PASS",name);
         } catch(err) {
             primary=err;
-            console.error("PRIMARY BROWSER FAILURE",err.message,"stderr:",browser.diagnostic);
+            console.error("PRIMARY BROWSER FAILURE",err.message,"protocol bytes:",browser.receivedBytes,"stderr:",browser.diagnostic);
             throw err;
         } finally {
             try {await browser.close()}
