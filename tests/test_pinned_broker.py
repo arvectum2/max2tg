@@ -230,3 +230,61 @@ async def test_initially_open_gate_denied(channels):
             await b.serve(asyncio.Event(),progress_fd=wr,admission=gate)
         assert all(not (p/'proxy.sock').exists() for p in channels.values())
     finally:os.close(rd);os.close(wr)
+
+
+async def test_rotation_drains_inflight_dial_before_kernel_callback(channels):
+    from app.egress_policy import EgressDenied
+    entered=asyncio.Event();exited=asyncio.Event();updates=[]
+    old=pins()
+    new=BrokerPins.parse(dict(old.record(),**{'max-text':['1.1.1.1'],'expires_at':old.expires_at+20}))
+    async def dial(*args,**kwargs):
+        entered.set()
+        try:await asyncio.Event().wait()
+        finally:exited.set()
+    b=PinnedBroker(old,channels,dial=dial);stop=asyncio.Event()
+    service=asyncio.create_task(b.serve(stop))
+    inflight=None
+    try:
+        await asyncio.wait_for(b.ready.wait(),1)
+        inflight=asyncio.create_task(b._connect('max-text','api.oneme.ru:443'))
+        await asyncio.wait_for(entered.wait(),1)
+        async def update(a,z):
+            assert (a,z)==(old,new) and exited.is_set() and inflight.done()
+            assert not b._dials and not b.ready.is_set()
+            with pytest.raises(EgressDenied):await b._connect('telegram','api.telegram.org:443')
+            updates.append(True)
+            return {'verified':True,'pins':2,'rotated':True,'live_launch_authorized':False}
+        await b.rotate(new,verified_update=update)
+        assert updates==[True] and b.ready.is_set() and b.pins==new
+        assert isinstance(inflight.exception(),EgressDenied)
+    finally:
+        stop.set()
+        if inflight is not None:await asyncio.gather(inflight,return_exceptions=True)
+        await asyncio.gather(service,return_exceptions=True)
+
+
+async def test_uncooperative_dial_prevents_kernel_mutation(channels):
+    from app.egress_policy import EgressDenied
+    entered=asyncio.Event();cancelled=asyncio.Event();release=asyncio.Event()
+    old=pins();new=BrokerPins.parse(dict(old.record(),expires_at=old.expires_at+20))
+    async def dial(*args,**kwargs):
+        entered.set()
+        try:await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set();await release.wait();raise
+    b=PinnedBroker(old,channels,dial=dial);stop=asyncio.Event()
+    service=asyncio.create_task(b.serve(stop));inflight=None
+    update=AsyncMock()
+    try:
+        await asyncio.wait_for(b.ready.wait(),1)
+        inflight=asyncio.create_task(b._connect('max-text','api.oneme.ru:443'))
+        await asyncio.wait_for(entered.wait(),1)
+        with pytest.raises(EgressDenied,match='Unverified dial quiescence'):
+            await b.rotate(new,verified_update=update)
+        assert cancelled.is_set() and b._failed and not b.ready.is_set()
+        update.assert_not_awaited()
+        assert await asyncio.wait_for(service,2)=='ROTATION_FAILED'
+    finally:
+        release.set();stop.set()
+        if inflight is not None:await asyncio.gather(inflight,return_exceptions=True)
+        await asyncio.gather(service,return_exceptions=True)

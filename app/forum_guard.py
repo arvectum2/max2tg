@@ -40,11 +40,19 @@ class PacedVerificationBot:
     async def get_chat_member(self,*args):return await self.call('get_chat_member',*args)
     async def get_chat_member_count(self,*args):return await self.call('get_chat_member_count',*args)
 
+def refresh_delay(ttl,*,early_refresh=False):
+    # The small managed cohort has ample shared API headroom. Renew sooner
+    # to leave margin for dispatch/pacing jitter; never extend the lease.
+    if type(early_refresh) is not bool:raise ValueError('Explicit refresh policy required')
+    return ttl*(.6 if early_refresh else .7)
+
+
 class ForumGuard:
-    def __init__(self,registry,bot,*,ttl=30,clock=time.monotonic,concurrency=4,rate=20):
+    def __init__(self,registry,bot,*,ttl=30,clock=time.monotonic,concurrency=4,rate=20,early_refresh=False):
         if not 1<=ttl<=60:raise ValueError('Invalid forum check interval')
         if type(concurrency) is not int or not 1<=concurrency<=16:raise ValueError("Invalid verification concurrency")
         self.onboarding=SharedOnboarding(registry);self.bot=bot if isinstance(bot,BudgetedBot) else PacedVerificationBot(bot,rate=rate);self.ttl=ttl;self.clock=clock;self.concurrency=concurrency
+        self.refresh_after=refresh_delay(ttl,early_refresh=early_refresh)
         self.failures={}
         self.valid={};self.next_check={};self.generation={};self.status={};self.lock=asyncio.Lock()
 
@@ -103,7 +111,7 @@ class ForumGuard:
         else:
             if current():
                 self.failures.pop(sid,None);self.valid[sid]=now+self.ttl
-                self.next_check[sid]=now+self.ttl*0.7;self.status[sid]='VERIFIED'
+                self.next_check[sid]=now+self.refresh_after;self.status[sid]='VERIFIED'
 
     def _remaining(self):
         if isinstance(self.bot,BudgetedBot):return self.bot.budget.remaining

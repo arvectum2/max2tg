@@ -89,3 +89,44 @@ async def test_rolling_pool_removal_and_cancel_release_owned_checks(tmp_path):
         assert cancelled.is_set() and not g.allowed(sid) and not g.lock.locked()
     finally:
         task.cancel();await asyncio.gather(task,return_exceptions=True);r.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('early,delay',[(False,21),(True,18)])
+async def test_refresh_margin_preserves_lease_and_failure_policy(tmp_path,early,delay):
+    r=CapsuleRegistry(tmp_path/'registry');o=SharedOnboarding(r);b=bot();sid=o.reserve(REQ,ACTOR,FORUM);await o.verify_forum(REQ,b);o.confirm_provisioned(REQ,check=lambda *_:True);await o.activate(REQ,b,check=lambda *_:True)
+    c=Clock();g=ForumGuard(r,b,clock=c,early_refresh=early);g.bot.clock=c;g.bot.sleep=c.sleep
+    try:
+        start=c();await g.refresh({sid})
+        assert g.valid[sid]==start+30 and g.next_check[sid]==start+delay
+        n=b.get_chat_member_count.await_count
+        c.now=start+delay-.001;await g.refresh({sid})
+        assert b.get_chat_member_count.await_count==n
+        c.now=start+delay;await g.refresh({sid})
+        assert b.get_chat_member_count.await_count==n+1
+        assert g.valid[sid]==start+delay+30
+        assert g.next_check[sid]==start+2*delay
+        c.now=start+2*delay;b.get_chat.side_effect=TimeoutError()
+        await g.refresh({sid})
+        assert not g.allowed(sid) and g.status[sid]=='UNAVAILABLE'
+        assert g.next_check[sid]==pytest.approx(c()+5)
+    finally:r.close()
+
+
+def test_refresh_margin_closes_observed_four_hour_gap():
+    # Actual failed-run pairs bracketing unchanged [32,53] windows.
+    from app.forum_guard import refresh_delay
+    observed=[(1922,1943,1921.955,1943.011),
+              (9752,9773,9751.996,9773.056),
+              (13802,13823,13801.969,13823.005)]
+    for lo,hi,before,after in observed:
+        assert before<lo<hi<after
+        assert lo<=after-refresh_delay(30)+refresh_delay(30,early_refresh=True)<=hi
+    # Conservative scheduling model: arbitrary phase and up to 2 s of
+    # extra delay per refresh. This is a model, not elapsed runtime proof.
+    for phase in range(20):
+        checks=[phase*.95]
+        while checks[-1]<160*90:
+            checks.append(checks[-1]+refresh_delay(30,early_refresh=True)+2)
+        assert all(any(90*c+32<=at<=90*c+53 for at in checks) for c in range(160))
+    with pytest.raises(ValueError):refresh_delay(30,early_refresh=1)

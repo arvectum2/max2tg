@@ -51,7 +51,10 @@ class SharedGatewayRuntime:
                 self.bot=bot if isinstance(bot,BudgetedBot) else BudgetedBot(bot,TelegramBudget(registry.db,profile=profile))
             self.plane=TelegramControlPlane(registry)
             self.provisioner=SharedTopicProvisioner(self.plane)
-            self.guard=ForumGuard(registry,self.bot,concurrency=8 if balanced else 4) if managed else None
+            # Bound the extra verification demand to at most four fixed,
+            # pre-mounted channels. Large/weighted cohorts retain 21 s.
+            self.guard=ForumGuard(registry,self.bot,concurrency=8 if balanced else 4,
+                early_refresh=not balanced and 1<=len(channels)<=4) if managed else None
             allowed=self._dispatch_allowed if self.guard else None
             self.inbox=TelegramInbox(registry.root/'inbox.sqlite3',self.plane,dispatch_allowed=allowed,profile=profile)
             self.egress=TelegramEgress(registry.root/'telegram-egress.sqlite3',self.plane,topic_scoped=True,dispatch_allowed=allowed,profile=profile)
