@@ -163,3 +163,9 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] CI нового linked-user кандидата; web UI, реальная авторизация MAX и аккаунты остаются открытыми.
 
 Доказательства: docs/SAAS_LINKED_USER_AND_DAY_READY_20261129.md.
+
+- [x] PR #101 6/6 CI, exact main 5cf58a2.
+- [x] Stage 3 bot-first proposal and native read-only account menu, 52 focused tests; separate protected MAX authorization surface retained, duplicate dashboard deferred as proposal, original source unchanged.
+- [ ] CI menu candidate, integration into single managed shared poller, secure temporary MAX authorization and owner actions; no public bot yet.
+
+Доказательства: docs/SAAS_BOT_FIRST_UI_20261129.md.
