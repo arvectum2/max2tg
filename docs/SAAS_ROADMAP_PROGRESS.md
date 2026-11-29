@@ -214,3 +214,9 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] Full exact CI #107/#108, independent crash/expiry and production authorization window/Telegram WebView, no live credentials. Day unchanged.
 
 Evidence: docs/SAAS_RESERVED_BROWSER_LIFECYCLE_20261129.md.
+
+- [x] #107 seven hosted checks PASS, exact merge main 276237c; #108 retargeted main.
+- [x] Synthetic controller-crash containment d30d69d (46289564366): normal/cancel PASS, 33 live descendants, 34 observed pidfds exited, RESERVED activation BLOCKED.
+- [ ] Full CI #108/#109; independent deadline and authenticated production browser transport, real MAX/Telegram acceptance.
+
+Evidence: docs/SAAS_BROWSER_CRASH_CONTAINMENT_20261129.md.
