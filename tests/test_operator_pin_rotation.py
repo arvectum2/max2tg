@@ -1,41 +1,14 @@
 import os
-import time
-from copy import deepcopy
 
 import pytest
 
 from app.egress_policy import EgressDenied
 from app.linux_egress_policy import BrokerPins
 from app.operator_pin_rotation import (
-    RotationGrant, frame, parse, request, read_receipt, read_frame_fd, MAX_FRAME)
-from tests.test_linux_namespace_gate import sample
+    frame, parse, request, read_receipt, read_frame_fd, MAX_FRAME)
 
 
-class Namespace:
-    def __init__(self, old, new):
-        self.old=old;self.new=new;self.calls=[];self.changed=False;self.fail=False
-    def check(self):
-        if self.fail:raise EgressDenied('Identity changed')
-    def observe(self):
-        self.check()
-        p=self.new if self.changed else self.old
-        v=deepcopy(sample())
-        v['nftables'][5]['set']['elem']=[
-            {'elem':{'val':ip,'timeout':p.remaining(),'expires':p.remaining()-2}}
-            for ip in p.max_text+p.telegram]
-        return v
-    def apply_reviewed(self,old,new,batch):
-        self.check()
-        assert old==self.old and new==self.new
-        self.calls.append(batch);self.changed=True
-
-
-def fixture():
-    now=int(time.time())
-    old=BrokerPins.parse({'max-text':['8.8.8.8'],'telegram':['9.9.9.9'],'expires_at':now+60})
-    new=BrokerPins.parse({'max-text':['1.1.1.1'],'telegram':['9.9.9.9'],'expires_at':now+120})
-    ns=Namespace(old,new)
-    return ns, RotationGrant(ns,old,new),old,new
+from tests.rotation_test_data import fixture
 
 
 def test_one_exact_grant_and_matching_receipt():

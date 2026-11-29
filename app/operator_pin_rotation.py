@@ -191,7 +191,7 @@ class RotationGrant:
         self.namespace=namespace;self.current=current;self.replacement=replacement
         self.nonce=secrets.token_hex(24);self.used=False;self.state='HELD'
 
-    def execute(self,raw):
+    def execute(self,raw,*,before_apply=None):
         if self.used:_deny('Rotation grant already consumed')
         self.used=True;self.state='BLOCKED'
         value=parse(raw)
@@ -199,9 +199,11 @@ class RotationGrant:
         if value!=expected or type(value.get('version')) is not int:
             _deny('Rotation grant mismatch')
         self.namespace.check()
+        def apply(batch):
+            if before_apply is not None:before_apply()
+            self.namespace.apply_reviewed(self.current,self.replacement,batch)
         result=rotate_quiesced_policy(
-            self.current,self.replacement,observe=self.namespace.observe,
-            apply=lambda batch:self.namespace.apply_reviewed(self.current,self.replacement,batch))
+            self.current,self.replacement,observe=self.namespace.observe,apply=apply)
         self.namespace.check()
         self.state='VERIFIED'
         return frame({'grant':expected,'result':result})

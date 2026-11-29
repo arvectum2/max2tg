@@ -8,11 +8,7 @@ NOW=1000
 PINS=BrokerPins.parse({'max-text':['8.8.8.8'],'telegram':['9.9.9.9'],'expires_at':1060},now=NOW)
 
 
-def sample():
-    base={'family':'inet','table':'m2tg_egress'};counter={'counter':{'packets':2,'bytes':100}};drop=[counter,{'drop':None}]
-    def match(proto,field,right):return {'match':{'op':'==','left':{'payload':{'protocol':proto,'field':field}},'right':right}}
-    def rule(chain,expr,handle):return {'rule':dict(base,chain=chain,expr=expr,handle=handle)}
-    return {'nftables':[{'metainfo':{'json_schema_version':1}}, {'table':{'family':'inet','name':'m2tg_egress','handle':1}},*[{'chain':dict(base,name=n,type='filter',hook=n,prio=0,policy='drop',handle=i+1)} for i,n in enumerate(('output','input','forward'))],{'set':dict(base,name='api_ipv4',type='ipv4_addr',flags=['timeout'],handle=4,elem=[{'elem':{'val':ip,'timeout':60,'expires':55}} for ip in ('8.8.8.8','9.9.9.9')])},rule('output',[match('ip','daddr','@api_ipv4'),match('tcp','dport',443),{'match':{'op':'==','left':{'ct':{'key':'state'}},'right':{'set':['established','new']}}},counter,{'accept':None}],6),rule('output',drop,7),rule('input',[match('ip','saddr','@api_ipv4'),match('tcp','sport',443),{'match':{'op':'in','left':{'ct':{'key':'state'}},'right':'established'}},counter,{'accept':None}],8),rule('input',drop,9),rule('forward',drop,10)]}
+from tests.rotation_test_data import sample
 
 
 def test_exact_ruleset():
