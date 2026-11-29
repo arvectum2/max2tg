@@ -145,30 +145,44 @@ class PinnedBroker:
         finally:
             self._rotating=False
 
+    def _claim_service(self):
+        # Claim synchronously before adopting any pipe or awaiting readiness.
+        # All public entrypoints consume the same single-use lifetime.
+        if self._used:raise PermissionError('Pin generation cannot be restarted')
+        self._used=True
+
     async def serve_guarded(self,stop,*,lifeline_fd):
         """Operator-owned broker lifetime tied to a dedicated private pipe."""
         from app.controller_lifeline import ControllerLifeline
+        self._claim_service()
         with ControllerLifeline(lifeline_fd,stop) as lifeline:
-            result=await self.serve(stop)
+            result=await self._serve(stop)
             return result,lifeline.reason
 
     async def serve_leased(self,stop,*,lease_fd,seconds):
-        """Wait for initial progress; revoke admission on lease loss."""
+        """Wait for initial progress or stop, with one consumed lifetime."""
         from app.controller_lease import ControllerLease
-        if self._used or self._lease is not None:
-            raise PermissionError('Pin generation cannot be restarted')
+        self._claim_service()
         with ControllerLease(lease_fd,stop,seconds=seconds) as lease:
             self._lease=lease
-            await lease.ready.wait()
+            if not stop.is_set() and not lease.ready.is_set():
+                ready_task=asyncio.create_task(lease.ready.wait())
+                stop_task=asyncio.create_task(stop.wait())
+                try:
+                    await asyncio.wait((ready_task,stop_task),return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    ready_task.cancel();stop_task.cancel()
+                    await asyncio.gather(ready_task,stop_task,return_exceptions=True)
             if not lease.valid():
-                self._used=True
                 return 'STOPPED',lease.reason
-            result=await self.serve(stop)
+            result=await self._serve(stop)
             return ("STOPPED" if lease.reason is not None else result),lease.reason
 
     async def serve(self,stop,*,progress_fd=None,admission=None):
-        if self._used:raise PermissionError('Pin generation cannot be restarted')
-        self._used=True
+        self._claim_service()
+        return await self._serve(stop,progress_fd=progress_fd,admission=admission)
+
+    async def _serve(self,stop,*,progress_fd=None,admission=None):
         if admission is not None and (type(admission) is not asyncio.Event or progress_fd is None
                                       or admission.is_set()):
             raise ValueError('Explicit progress and admission gate required')
