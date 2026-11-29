@@ -194,3 +194,18 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] Day soak active: 832/832 observed effects, final=false.
 
 Доказательства: docs/SAAS_MANAGED_ACCOUNT_UI_20261129.md.
+
+- [x] PR #103–106 26/26 hosted CI, exact trees merged main 024db0a.
+- [x] WindowOwner: exact single-use reservation, monotonic bound, durable STOPPING/RETIRED, failed teardown blocks reuse; 53 focused, 1341 pytest, Node 5/5.
+- [ ] Real browser prerequisite HOLD: local Chromium/Firefox sandbox failure; hosted isolated synthetic browser workflow added, result pending. No sandbox bypass. Actual browser/worker exclusion integration, secure window transport and MAX login remain open.
+- [ ] Day soak running, 2912/2912 effects sampled, final=false.
+
+Доказательства: docs/SAAS_AUTH_WINDOW_OWNER_20261129.md.
+
+- [x] Window reservation: durable activation fence, exact worker ACL + real exclusive worker.lock held, 67 targeted.
+- [ ] Browser prerequisite HOLD: first hosted run failed with masked primary error; corrected diagnostics and direct binary, no sandbox bypass. Exact corrected hosted CI required.
+- [ ] Day active, 4328/4328 sampled, final=false.
+
+- [x] Hosted Chromium sandbox prerequisite PASS ea9f4f9 (46287349229); two fresh profiles, actual PNG, synthetic input and normal closes.
+- [x] Synthetic cross-profile preview and one-use click PASS ca0f78d (46287644866); Node 7/7, no production relay or actual MAX login.
+- [ ] Real auth-window runtime, independent retirement, authenticated display and real Telegram/MАX acceptance; latest full CI pending. Day unchanged.

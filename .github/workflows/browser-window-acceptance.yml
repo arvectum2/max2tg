@@ -1,0 +1,44 @@
+name: Browser window sandbox acceptance
+on:
+  pull_request:
+    paths:
+      - 'app/miniapp_window_owner.py'
+      - 'tests/browser-window-sandbox.test.js'
+      - 'tests/browser-window-relay.js'
+      - 'app/miniapp_ui/screen.css'
+      - '.github/workflows/browser-window-acceptance.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.13.1'
+      - name: Run synthetic browser in fresh network and PID namespaces
+        shell: bash
+        run: |
+          set -euo pipefail
+          chrome=$(command -v google-chrome || command -v google-chrome-stable)
+          test -x "$chrome"
+          # Chrome's Linux wrapper may perform shell startup work before
+          # exec. Select the installed binary when its canonical layout exists.
+          if test -x /opt/google/chrome/chrome; then chrome=/opt/google/chrome/chrome; fi
+          "$chrome" --version
+          test -x "$chrome"
+          node=$(command -v node)
+          private=$(mktemp -d)
+          trap 'rm -rf -- "$private"' EXIT
+          mkdir -m 700 "$private/home" "$private/tmp"
+          sudo unshare --net --pid --fork --mount-proc --kill-child=SIGKILL \
+            /bin/bash -c '
+              set -eu
+              ip link set lo up
+              exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2/home" TMPDIR="$2/tmp" DBUS_SESSION_BUS_ADDRESS="unix:path=$2/no-session-bus" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$2/no-system-bus" \
+                timeout --kill-after=5s 120s "$3" "$4" "$5"
+            ' bash "$(id -un)" "$private" "$node" "$PWD/tests/browser-window-sandbox.test.js" "$chrome"
