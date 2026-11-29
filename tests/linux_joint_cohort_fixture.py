@@ -129,6 +129,7 @@ def drive_live(control,handle,unit,folder,expiry,fault,*,local_owned=None):
             s.close()
         nonce=operator.grant['nonce'].encode('ascii')
         assert control.send(nonce)==len(nonce)
+        total=0
         deadline=time.monotonic()+10
         while time.monotonic()<deadline:
             readable=select.select([ob,control],[],[],.05)[0]
@@ -139,7 +140,7 @@ def drive_live(control,handle,unit,folder,expiry,fault,*,local_owned=None):
                 assert set(pids)=={'broker','controller'} and all(type(p) is int and p>1 for p in pids.values())
                 assert len(set(pids.values()))==2 and owned()
                 break
-            if ob in readable:observer.once()
+            if ob in readable:observer.once();total+=1
         else:raise AssertionError('Live cohort admission timeout')
         pid=os.fork()
         if pid==0:
@@ -160,7 +161,7 @@ def drive_live(control,handle,unit,folder,expiry,fault,*,local_owned=None):
                 pid=None
                 verify_crashed_operator(folder,handle,fault,status,old,new)
                 assert count>=1,'No fresh controller readback during rotation'
-                return
+                return total+count
             if ob.fileno()>2 and select.select([ob],[],[],.025)[0]:
                 if ob.recv(1,socket.MSG_PEEK):
                     observer.once();count+=1
@@ -215,7 +216,7 @@ def coordinator(unit,uid,gid,fault):
                         install=lambda batch:handle._nft(['-f','-'],data=batch))['verified']
                     if fault in LIVE_FAULTS:
                         with tempfile.TemporaryDirectory(prefix='m2tg-live-fence-') as folder:
-                            drive_live(control,handle,unit,folder,expiry,fault)
+                            total=drive_live(control,handle,unit,folder,expiry,fault)
                     else:
                         left,right=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
                         with left,right:

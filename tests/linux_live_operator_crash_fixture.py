@@ -109,7 +109,9 @@ def scenario(fault):
                 if set(status.split('Uid:')[1].splitlines()[0].split())!={'65532'}:return False
             return True
         with tempfile.TemporaryDirectory(prefix='local-live-fence-') as folder:
-            drive_live(a,handle,'unused',folder,expiry,fault,local_owned=owned)
+            total=drive_live(a,handle,'unused',folder,expiry,fault,local_owned=owned)
+            assert type(total) is int and total>=3
+            print('LIVE MUTATION OBSERVATIONS',total,flush=True)
         assert child.wait(timeout=6)==0
         print('ACTUAL OPERATOR LOSS PASS',fault,flush=True)
     finally:
