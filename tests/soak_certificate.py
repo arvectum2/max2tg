@@ -16,4 +16,7 @@ def generate_certificate(directory,*,day_soak=False):
     if day_soak:
         subprocess.run(['openssl','x509','-in',str(cert/'cert.pem'),'-noout',
             '-checkend',str(DAY_MIN_REMAINING)],check=True,capture_output=True)
-    (cert/'key.pem').chmod(0o644)
+    # Only this disposable synthetic directory is mounted in the
+    # capability-free fixture. Its private parent remains 0700.
+    for name in ('cert.pem','key.pem'):(cert/name).chmod(0o644)
+    cert.chmod(0o755)
