@@ -1,3 +1,5 @@
+import os
+import stat
 import subprocess
 
 import pytest
@@ -23,3 +25,16 @@ def test_real_synthetic_certificate_validity(tmp_path,day):
 def test_day_mode_must_be_explicit(tmp_path):
     with pytest.raises(ValueError):generate_certificate(tmp_path,day_soak=1)
     assert not list(tmp_path.iterdir())
+
+def test_restrictive_service_umask_allows_unprivileged_fixture_only(tmp_path):
+    parent=tmp_path/'private';parent.mkdir(mode=0o700)
+    cert=parent/'cert'
+    previous=os.umask(0o077)
+    try:
+        cert.mkdir()
+        generate_certificate(cert,day_soak=True)
+    finally:os.umask(previous)
+    assert stat.S_IMODE(parent.stat().st_mode)==0o700
+    assert stat.S_IMODE(cert.stat().st_mode)==0o755
+    for name in ('key.pem','cert.pem'):
+        assert stat.S_IMODE((cert/name).stat().st_mode)==0o644
