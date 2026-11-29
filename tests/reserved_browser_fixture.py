@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import socket
 import sys
 import tempfile
 import time
@@ -38,7 +39,9 @@ def processes():
 
 def baseline():
     assert sys.platform=='linux' and os.getuid()!=0
-    assert sorted(p.name for p in Path('/sys/class/net').iterdir())==['lo']
+    assert sorted(name for _,name in socket.if_nameindex())==['lo']
+    assert not subprocess.check_output(['ip','route','show']).strip()
+    assert not subprocess.check_output(['ip','-6','route','show','default']).strip()
     current=processes();p=os.getpid();ancestors={}
     while p:
         ancestors[p]=current[p];p=current[p][0]
