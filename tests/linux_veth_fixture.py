@@ -164,7 +164,7 @@ async def exercise(cert, expiry):
 
 
 
-def main(rotation=False, clients=False, journals=False, crash=False, recovery=False, generations=False, lineage=False, leased=False, watchdog=False):
+def main(rotation=False, clients=False, journals=False, crash=False, recovery=False, generations=False, lineage=False, leased=False, watchdog=False, bound_live=False):
     isolated([], {'lo'})
     assert os.getuid() == 0 and 'NoNewPrivs:\t1' in Path('/proc/self/status').read_text()
     assert not json.loads(call('ip', '-j', '-4', 'route', 'show', 'table', 'main'))
@@ -209,7 +209,7 @@ def main(rotation=False, clients=False, journals=False, crash=False, recovery=Fa
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
             assert select.select([mock.stdout], [], [], 5)[0], 'Mock readiness timeout'
             assert mock.stdout.readline().strip() == 'MOCK READY'
-            expiry = int(time.time()) + (40 if journals or generations or watchdog else 30 if clients else 14)
+            expiry = int(time.time()) + (40 if journals or generations or watchdog or bound_live else 30 if clients else 14)
             pins = BrokerPins.parse({'max-text': [IPS[0]], 'telegram': [IPS[1]],
                                      'expires_at': expiry})
             result = prepare_fresh_policy(
@@ -229,6 +229,9 @@ def main(rotation=False, clients=False, journals=False, crash=False, recovery=Fa
             elif generations:
                 from tests.linux_generation_fixture import controller
                 controller(ns,d,pins,leased=leased)
+            elif bound_live:
+                from tests.linux_bound_live_mutation_fixture import controller
+                controller(ns,d,pins)
             elif rotation:
                 from tests.linux_live_rotation_fixture import controller
                 controller(ns, d, pins)
@@ -238,7 +241,7 @@ def main(rotation=False, clients=False, journals=False, crash=False, recovery=Fa
             counts = [e['counter']['packets'] for i in json.loads(call(
                 *ns, 'nft', '-j', 'list', 'chain', 'inet', 'm2tg_egress', 'output'))['nftables']
                       if 'rule' in i for e in i['rule']['expr'] if 'counter' in e]
-            assert counts[0] > 2 and counts[1] >= (1 if rotation or clients or generations or watchdog else 4), counts
+            assert counts[0] > 2 and counts[1] >= (1 if rotation or clients or generations or watchdog or bound_live else 4), counts
             print('VETH KERNEL COUNTERS PASS', counts, flush=True)
     finally:
         try:
@@ -283,6 +286,8 @@ if __name__ == '__main__':
         main(clients=True,journals=True)
     elif sys.argv[1] == '--clients':
         main(clients=True)
+    elif sys.argv[1] == '--bound-live-mutation':
+        main(bound_live=True)
     elif sys.argv[1] == '--rotation':
         main(rotation=True)
     elif sys.argv[1] == 'server':

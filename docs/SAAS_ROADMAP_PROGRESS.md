@@ -118,3 +118,9 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] CI отдельного кандидата single-admission lifetime; полный совместный live mutation ещё открыт.
 
 Доказательства: docs/SAAS_SINGLE_ADMISSION_LIFETIME_20261129.md.
+
+- [x] PR #94 exact e762320: 9/9 CI, mixed 312 effects, exact revoked receipts PASS; готов к согласованному повторному dispatch.
+- [x] Отдельные каналы live mutation: broker quiescence + controller request, durable operator intent, независимое readback контроллера, ADOPTED; 9/9 Linux contracts, 3/3 повторных actual TLS, 1250 pytest.
+- [ ] Hosted CI нового live mutation кандидата, совместная аварийная приёмка с внешним cgroup retirement и отказом оператора.
+
+Доказательства: docs/SAAS_BOUND_LIVE_MUTATION_20261129.md.

@@ -101,7 +101,7 @@ class RotationFence:
         self.grant=grant
         return grant.nonce
 
-    def execute(self,raw):
+    def execute(self,raw,*,before_apply=None):
         grant=self.grant
         # No re-arm or in-process retry even when writing the fence fails.
         self.grant=None
@@ -114,7 +114,7 @@ class RotationFence:
         if [list(h) for h in _handles(observed)]!=self.record['handles']:
             _deny('Kernel object identity changed')
         self._publish(dict(self.record,state='IN_FLIGHT'),replace=True)
-        receipt=grant.execute(raw)
+        receipt=grant.execute(raw,before_apply=before_apply)
         # Kernel verified by grant, but delivery of receipt and broker adoption
         # are not atomic with this write. A crash here still requires review.
         self._publish(dict(self.record,state='KERNEL_VERIFIED'),replace=True)
