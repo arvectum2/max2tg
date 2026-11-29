@@ -152,3 +152,7 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] CI кандидатов #99 и private-account-command; завершение гостевого rehearsal, 4 h result, day dispatch и реальные аккаунты.
 
 Доказательства: docs/SAAS_PRIVATE_ACCOUNT_COMMAND_20261129.md.
+
+- [x] Guest TLS mount исправлен для UMask 0077; реальная загрузка cert/key от UID65532 PASS, точный ARM64 образ b0128ec, initial 4+4 и mixed anchor подтверждены; краткий guest soak выполняется.
+- [x] Совместный кандидат #99/#100: 41 целевой, 1271 pytest, Spec Kit 8/8.
+- [ ] Итог guest soak, CI обоих PR и результат 4 h; day не запущен.
