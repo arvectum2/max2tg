@@ -156,3 +156,10 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [x] Guest TLS mount исправлен для UMask 0077; реальная загрузка cert/key от UID65532 PASS, точный ARM64 образ b0128ec, initial 4+4 и mixed anchor подтверждены; краткий guest soak выполняется.
 - [x] Совместный кандидат #99/#100: 41 целевой, 1271 pytest, Spec Kit 8/8.
 - [ ] Итог guest soak, CI обоих PR и результат 4 h; day не запущен.
+
+- [x] PR #99 8/8 и #100 6/6 объединены; exact main 9f7dc60. Guest ARM64 three-cycle PASS 312/312, 252.45 s, 270.16 MiB, 27 idle, 13 checks/tenant, нулевой idle growth, cleanup PASS.
+- [x] Точный day image b1ea9cf90436 на принятом main собран в выделенной VM; 3442 MiB available/19 GiB free, контейнеров и томов нет. Day dispatch HOLD до принятия 4h.
+- [x] Stage 3: отдельный trusted reserve_linked для уже привязанного User без дублирования учётки, прежние activation gates, 41 целевой тест.
+- [ ] CI нового linked-user кандидата; web UI, реальная авторизация MAX и аккаунты остаются открытыми.
+
+Доказательства: docs/SAAS_LINKED_USER_AND_DAY_READY_20261129.md.

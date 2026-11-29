@@ -61,20 +61,41 @@ class SharedOnboarding:
     @provisioning_write
     def reserve(self,request_id,actor,forum):
         """Bind an already authenticated actor to one new capsule atomically."""
+        return self._reserve(request_id,actor,forum,owner=None)
+
+    @provisioning_write
+    def reserve_linked(self,request_id,actor,forum,*,owner):
+        """Trusted operator: provision the first capsule for an exact linked User.
+
+        Owner and actor must come from trusted authenticated context. This
+        is not a public registration API, a transfer or a legacy migration.
+        """
+        self.registry._check_id(owner)
+        return self._reserve(request_id,actor,forum,owner=owner)
+
+    def _reserve(self,request_id,actor,forum,*,owner):
         self.registry._check_id(request_id)
         if type(actor) is not int or not 0<actor<2**63 or type(forum) is not int or not -(2**63)<=forum<0:raise ValueError('Invalid identity')
         db=self.db;db.execute('BEGIN IMMEDIATE')
         try:
             existing=db.execute('SELECT * FROM shared_onboarding WHERE request_id=?',(request_id,)).fetchone()
+            linked=self.plane.owner(actor)
+            if owner is not None and linked!=owner:
+                raise PermissionError('Exact linked owner required')
             if existing:
                 if (existing['actor'],existing['forum'])!=(str(actor),str(forum)):raise PermissionError('Onboarding identity conflict')
                 sid=existing['sid']
+                if self.registry.get(sid)['user_id']!=linked:raise PermissionError('Onboarding owner conflict')
             else:
-                if self.plane.owner(actor) is not None:raise PermissionError('Existing owner requires separate flow')
+                if owner is None and linked is not None:raise PermissionError('Existing owner requires separate flow')
+                if owner is not None and db.execute('SELECT 1 FROM capsules WHERE user_id=?',(owner,)).fetchone():
+                    raise PermissionError('Existing capsule requires separate flow')
                 if db.execute('SELECT 1 FROM capsules WHERE tg_chat_id=? UNION SELECT 1 FROM tg_routes WHERE tg_chat_id=?',(str(forum),str(forum))).fetchone():raise PermissionError('Forum already assigned')
-                owner=self.registry.create_account();sid=self.registry.create_capsule(owner)
+                if owner is None:
+                    owner=self.registry.create_account()
+                    db.execute('INSERT INTO tg_owners VALUES(?,?)',(str(actor),owner))
+                sid=self.registry.create_capsule(owner)
                 self.registry.configure_external_shared(sid,forum)
-                db.execute('INSERT INTO tg_owners VALUES(?,?)',(str(actor),owner))
                 self.plane.bind_forum(sid,forum,actor)
                 db.execute("INSERT INTO shared_onboarding(request_id,actor,forum,sid,stage,updated) VALUES(?,?,?,?,'RESERVED',?)",(request_id,str(actor),str(forum),sid,time.time()))
             db.execute('COMMIT');return sid
