@@ -201,3 +201,7 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] Day soak running, 2912/2912 effects sampled, final=false.
 
 Доказательства: docs/SAAS_AUTH_WINDOW_OWNER_20261129.md.
+
+- [x] Window reservation: durable activation fence, exact worker ACL + real exclusive worker.lock held, 67 targeted.
+- [ ] Browser prerequisite HOLD: first hosted run failed with masked primary error; corrected diagnostics and direct binary, no sandbox bypass. Exact corrected hosted CI required.
+- [ ] Day active, 4328/4328 sampled, final=false.

@@ -12,7 +12,7 @@ const {setTimeout:delay} = require("node:timers/promises");
 
 class Browser {
     constructor(profile,chrome) {
-        this.seq=0;this.pending=new Map();this.buffer="";this.diagnostic="";
+        this.seq=0;this.pending=new Map();this.buffer="";this.diagnostic="";this.exitResult=null;
         this.child=spawn(chrome,[
             "--headless","--remote-debugging-pipe","--no-first-run",
             "--no-default-browser-check","--disable-background-networking",
@@ -20,11 +20,12 @@ class Browser {
             "--window-size=800,600","--user-data-dir="+profile,"about:blank"
         ],{stdio:["ignore","ignore","pipe","pipe","pipe"],env:process.env});
         this.exited=new Promise(resolve=>{
-            this.child.once("exit",(code,signal)=>resolve({code,signal}));
-            this.child.once("error",()=>resolve({code:null,signal:"spawn-error"}));
+            this.child.once("exit",(code,signal)=>{this.exitResult={code,signal};resolve(this.exitResult)});
+            this.child.once("error",()=>{this.exitResult={code:null,signal:"spawn-error"};resolve(this.exitResult)});
         });
         this.child.stderr.on("data",b=>{this.diagnostic=(this.diagnostic+b).slice(-1800)});
         this.child.stdio[4].setEncoding("utf8");
+        this.child.stdio[4].on("error",()=>{});
         this.child.stdio[4].on("data",chunk=>{
             this.buffer+=chunk;
             assert(this.buffer.length<8*1024*1024,"bounded synthetic CDP frame");
@@ -42,6 +43,7 @@ class Browser {
         });
     }
     call(method,params={},sessionId) {
+        if(this.exitResult)return Promise.reject(Error("Browser exited: "+JSON.stringify(this.exitResult)));
         const id=++this.seq;
         return new Promise((resolve,reject)=>{
             const timer=setTimeout(()=>{this.pending.delete(id);reject(Error("Synthetic CDP timeout: "+method))},5000);
@@ -60,7 +62,7 @@ class Browser {
     async close() {
         try {await this.call("Browser.close")} catch {}
         const result=await Promise.race([this.exited,delay(5000).then(()=>null)]);
-        if(result===null){this.child.kill("SIGKILL");await this.exited;throw Error("Browser did not close")}
+        if(result===null){this.child.kill("SIGKILL");await this.exited;throw Error("Browser did not close: "+this.diagnostic)}
         assert.equal(result.code,0,"browser exit: "+this.diagnostic);
     }
 }
@@ -91,12 +93,16 @@ async function main() {
     async function session(name,first){
         const profile=path.join(root,name);fs.mkdirSync(profile,{mode:0o700});
         const browser=new Browser(profile,chrome);
+        let primary;
         try {
+            console.log("BROWSER START",name);
             const version=await browser.call("Browser.getVersion");assert(version.product.includes("Chrome"));
+            console.log("BROWSER PROTOCOL PASS",name,version.product);
             const page=await browser.page();
             await visit(page,"chrome://sandbox/","document.body && document.body.innerText.includes('sandboxed')");
             const sandbox=await page.evaluate("document.body.innerText");
             assert(/You are adequately sandboxed/i.test(sandbox),"Chromium sandbox not verified");
+            console.log("BROWSER SANDBOX PASS",name);
             await visit(page,url,"document.title === 'Synthetic window'");
             assert.equal(await page.evaluate("localStorage.getItem('marker')"),null);
             if(first){
@@ -108,7 +114,17 @@ async function main() {
             const frame=await page.call("Page.captureScreenshot",{format:"png"});
             assert(Buffer.from(frame.data,"base64").subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])));
             console.log("SYNTHETIC SANDBOXED WINDOW PASS",name);
-        } finally {await browser.close()}
+        } catch(err) {
+            primary=err;
+            console.error("PRIMARY BROWSER FAILURE",err.message,"stderr:",browser.diagnostic);
+            throw err;
+        } finally {
+            try {await browser.close()}
+            catch(err) {
+                console.error("BROWSER CLOSE FAILURE",err.message);
+                if(!primary)throw err;
+            }
+        }
     }
     try {await session("first",true);await session("second",false)}
     finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));fs.rmSync(root,{recursive:true,force:true})}

@@ -41,6 +41,14 @@ class WindowOwner:
         );
         CREATE UNIQUE INDEX IF NOT EXISTS miniapp_window_exclusive
           ON miniapp_window_claims(sid) WHERE state!='RETIRED';
+        CREATE TRIGGER IF NOT EXISTS miniapp_window_blocks_activation
+          BEFORE UPDATE OF desired_active ON capsules
+          WHEN NEW.desired_active=1 AND EXISTS(
+              SELECT 1 FROM miniapp_window_claims
+              WHERE sid=NEW.session_id AND state!='RETIRED')
+          BEGIN
+            SELECT RAISE(ABORT,'Authorization window retirement required');
+          END;
         """)
 
     def _waiting(self,key):
@@ -106,7 +114,12 @@ class WindowOwner:
             if r is None or self._record()['state']!='RESERVED' or not self.clock()<r.deadline:
                 return False
             row=self._waiting(r.grant_hash)
-            return (row['sid'],row['owner'],row['actor'])==(r.sid,r.owner,str(r.actor)) and self.verify_stopped(r.sid) is True and self.clock()<r.deadline
+            if (row['sid'],row['owner'],row['actor'])!=(r.sid,r.owner,str(r.actor)) or self.verify_stopped(r.sid) is not True:
+                return False
+            row=self._waiting(r.grant_hash)
+            return (self._record()['state']=='RESERVED' and
+                (row['sid'],row['owner'],row['actor'])==(r.sid,r.owner,str(r.actor)) and
+                self.clock()<r.deadline)
         except (PermissionError,KeyError,ValueError):return False
 
     def retire(self,*,retire_and_verify):

@@ -84,3 +84,57 @@ def test_concurrent_reservations_exactly_one(store):
         finally:reg.close()
     with ThreadPoolExecutor(max_workers=2) as pool:result=list(pool.map(attempt,range(2)))
     assert sum(x is not None for x in result)==1
+
+
+def test_reservation_fences_activation_until_retirement(store):
+    import sqlite3
+    r,p,a,users=store
+    owner=p.owner(111)
+    # External configured capsule so set_active exercises its real contract.
+    r.configure_external_shared(users[0][2],-100111)
+    _,key=pending(a,users[0])
+    w=WindowOwner(a,verify_stopped=lambda _:True);reserve(w,key,users[0])
+    reg=CapsuleRegistry(r.root)
+    try:
+        with pytest.raises(sqlite3.IntegrityError,match='retirement required'):
+            reg.set_active(users[0][2],True)
+        with pytest.raises(sqlite3.IntegrityError,match='retirement required'):
+            reg.db.execute('UPDATE capsules SET desired_active=1 WHERE session_id=?',(users[0][2],))
+        assert not reg.get(users[0][2])['desired_active']
+        # An unrelated tenant is unaffected.
+        reg.configure_external_shared(users[1][2],-100222)
+        reg.set_active(users[1][2],True)
+        assert reg.get(users[1][2])['desired_active']
+        assert reg.get(users[0][2])['user_id']==owner
+        w.retire(retire_and_verify=lambda _:True)
+        reg.set_active(users[0][2],True)
+        assert reg.get(users[0][2])['desired_active']
+    finally:reg.close()
+
+
+def test_real_worker_lock_held_until_window_retirement(store,tmp_path):
+    from app.miniapp_worker_fence import WorkerWindowFence
+    from app.runtime_lock import RuntimeLock
+    import json
+    r,p,a,users=store;actor,owner,sid=users[0];forum=-100111
+    r.configure_external_shared(sid,forum)
+    state=tmp_path/'external-state';state.mkdir(mode=0o700)
+    acl=state/'worker-acl.json'
+    acl.write_text(json.dumps({'sid':sid,'actor':actor,'forum':forum}));acl.chmod(0o600)
+    def fence():
+        return WorkerWindowFence(p,state,sid=sid,actor=actor,owner=owner,forum=forum)
+    held=RuntimeLock(state/'worker.lock')
+    try:
+        with pytest.raises(BlockingIOError):fence()
+    finally:held.close()
+    _,key=pending(a,users[0])
+    with fence() as f:
+        w=WindowOwner(a,verify_stopped=f.verify);reserve(w,key,users[0])
+        assert w.valid()
+        with pytest.raises(BlockingIOError):RuntimeLock(state/'worker.lock')
+        assert w.retire(retire_and_verify=lambda _:f.verify(sid))['state']=='RETIRED'
+        with pytest.raises(BlockingIOError):RuntimeLock(state/'worker.lock')
+    assert not f.verify(sid)
+    worker=RuntimeLock(state/'worker.lock');worker.close()
+    acl.write_text(json.dumps({'sid':sid,'actor':222,'forum':forum}))
+    with pytest.raises(PermissionError):fence()

@@ -24,6 +24,11 @@ jobs:
           set -euo pipefail
           chrome=$(command -v google-chrome || command -v google-chrome-stable)
           test -x "$chrome"
+          # Chrome's Linux wrapper may perform shell startup work before
+          # exec. Select the installed binary when its canonical layout exists.
+          if test -x /opt/google/chrome/chrome; then chrome=/opt/google/chrome/chrome; fi
+          "$chrome" --version
+          test -x "$chrome"
           node=$(command -v node)
           private=$(mktemp -d)
           trap 'rm -rf -- "$private"' EXIT
