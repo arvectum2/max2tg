@@ -131,3 +131,11 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] Hosted joint delegated cgroup acceptance обоих live fault сценариев, exact CI; отказ самого внешнего supervisor и физическая потеря хоста остаются отдельными границами.
 
 Доказательства: docs/SAAS_LIVE_OPERATOR_CRASH_COHORT_20261129.md.
+
+- [x] Исправленный #97 exact 5947220: четыре hosted совместных cgroup-сценария PASS, включая SIGKILL до/после mutation; recursive empty, durable RETIRED, service removed (141318478115).
+- [x] Добавлен отдельный тест гибели supervisor: exact pidfd, systemd KillMode=control-group, Restart=no; hosted результат ещё не получен, durable RETIRED после гибели supervisor не заявлен.
+- [x] Stage 3: атомарная одноразовая привязка Telegram к User, 6 новых тестов, 26/26 целевых, 1256 pytest. Публичный onboarding не включён.
+- [ ] Day soak: выделенная VM доступна, 3905 MiB RAM/20 GiB free, Docker отсутствует, 0 self-hosted runners; нужна отдельная авторизация подготовки гостя и принятый 4 h.
+- [ ] Реальные тестовые аккаунты и согласие не предоставлены.
+
+Доказательства: docs/SAAS_SUPERVISOR_LOSS_AND_ACCOUNT_LINK_20261129.md.

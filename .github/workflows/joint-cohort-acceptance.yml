@@ -46,8 +46,8 @@ jobs:
       - name: Retire exact admitted cohort on observer loss, foreign policy and live mutation operator death
         run: |
           set -eu
-          for fault in observer_eof observer_foreign live_before_apply live_after_apply; do
-            case "$fault" in observer_eof) suffix=4;; observer_foreign) suffix=5;; live_before_apply) suffix=6;; live_after_apply) suffix=7;; esac
+          for fault in observer_eof observer_foreign live_before_apply live_after_apply supervisor_sigkill; do
+            case "$fault" in observer_eof) suffix=4;; observer_foreign) suffix=5;; live_before_apply) suffix=6;; live_after_apply) suffix=7;; supervisor_sigkill) suffix=8;; esac
             unit="max2tg-acceptance-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}${suffix}.service"
             sudo -n "$(command -v python)" -B -m tests.linux_joint_cohort_fixture "$unit" "$(id -u)" "$(id -g)" "$fault"
           done
