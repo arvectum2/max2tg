@@ -120,6 +120,13 @@ def child(fd,progress_fd=None,gate=None,action="run",role="synthetic",*extra):
     if role=='broker':
         asyncio.run(real_broker(progress_fd,gate,action,int(extra[0]) if extra else None))
         return
+    if role in ('live-controller','live-broker'):
+        from tests.linux_live_cohort_fault_fixture import live_controller,live_broker
+        if role=='live-controller':
+            live_controller(progress_fd,gate,*map(int,extra[:3]),extra[3],int(extra[4]),extra[5])
+        else:
+            asyncio.run(live_broker(progress_fd,gate,*map(int,extra[:2]),extra[2],int(extra[3]),extra[4]))
+        return
     if role=='observed':
         observed_controller(progress_fd,gate,int(extra[0]),extra[1],int(extra[2]))
         return
@@ -136,8 +143,9 @@ def child(fd,progress_fd=None,gate=None,action="run",role="synthetic",*extra):
     raise AssertionError('Guard failed to retire cohort')
 
 
-def main(unit,stalled=None,observed=None):
-    assert stalled in (None,"controller","broker","controller_exit","observer_eof","observer_foreign")
+def main(unit,stalled=None,observed=None,live=None):
+    assert stalled in (None,"controller","broker","controller_exit","observer_eof","observer_foreign","live_before_apply","live_after_apply")
+    assert (live is not None)==(stalled in ("live_before_apply","live_after_apply"))
     assert (observed is not None)==(stalled in ("observer_eof","observer_foreign"))
     assert sys.platform=='linux' and os.getuid()!=0 and UNIT.fullmatch(unit)
     expected='/system.slice/'+unit
@@ -147,6 +155,8 @@ def main(unit,stalled=None,observed=None):
     fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     cohort=None;leaves=[];children=[];journal=None;progress={}
     anchor=tempfile.TemporaryDirectory(prefix="cgroup-retirement-")
+    wire_b=wire_c=None
+    if live is not None:wire_b,wire_c=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
     try:
         source=identity(fd)
         assert os.fstat(fd).st_uid==os.getuid()
@@ -180,6 +190,15 @@ def main(unit,stalled=None,observed=None):
                         extra=[str(wr),str(Path(anchor.name)/'admitted'),'run','observed',
                                str(observer_sock.fileno()),json.dumps(binding),str(expiry)]
                     else:extra.append(str(expiry))
+                if live is not None:
+                    obs,control,binding,expiry,mutation,permit,nonce=live
+                    common=[json.dumps(binding),str(expiry),nonce]
+                    gate=str(Path(anchor.name)/'admitted')
+                    if name=='controller':
+                        descriptors=(obs,mutation,wire_c)
+                    else:descriptors=(permit,wire_b)
+                    fds+=tuple(s.fileno() for s in descriptors)
+                    extra=[str(wr),gate,'run','live-'+name,*map(lambda s:str(s.fileno()),descriptors),*common]
             try:
                 p=subprocess.Popen([sys.executable,'-m','tests.linux_delegated_cgroup_fixture',
                     'child',str(leaf),*extra],pass_fds=fds,stdout=subprocess.PIPE,text=True)
@@ -187,6 +206,8 @@ def main(unit,stalled=None,observed=None):
                 if wr is not None:os.close(wr)
             children.append(p)
             if observed is not None and name=='controller':observer_sock.close()
+            if live is not None:
+                for endpoint in descriptors:endpoint.close()
             assert select.select([p.stdout],[],[],5)[0] and p.stdout.readline().strip()=='READY'
             assert p.poll() is None and _read(leaf,'cgroup.procs').splitlines()==[str(p.pid)]
         evidence=readback(cohort,expected=target)
@@ -225,6 +246,14 @@ def main(unit,stalled=None,observed=None):
                         assert time.monotonic()<deadline
                         time.sleep(.01)
                     assert control.send(b'A')==1
+                if live is not None:
+                    deadline=time.monotonic()+.8
+                    while not (Path(anchor.name)/'broker-ready').exists():
+                        assert time.monotonic()<deadline
+                        time.sleep(.01)
+                    data=json.dumps({'broker':children[0].pid,'controller':children[1].pid}).encode('ascii')
+                    assert control.send(data)==len(data)
+                    (Path(anchor.name)/'rotate-now').touch(exist_ok=False)
                 return True
             guard=CohortGuard(retirement)
             result=asyncio.run(guard.monitor(controller_fd=progress['controller'],
@@ -232,7 +261,13 @@ def main(unit,stalled=None,observed=None):
                 verify_owned=owned,admit=admit))
             progress.clear() # monitor owns and closes both reader FDs
             expected_reason={'controller':'LEASE_EXPIRED'} if observed is not None else {'controller':'EOF'} if stalled=='controller_exit' else {stalled:'LEASE_EXPIRED'}
-            assert result['reasons']==expected_reason
+            if live is not None:
+                assert result['reasons'] and set(result['reasons'])<=set(names)
+                assert all(v=='LEASE_EXPIRED' for v in result['reasons'].values())
+                assert (Path(anchor.name)/'controller-fenced').read_text()=='IN_FLIGHT'
+                assert (Path(anchor.name)/'broker-fenced').is_file()
+                print('LIVE MUTATION COHORT FENCED PASS',flush=True)
+            else:assert result['reasons']==expected_reason
             assert result['state']=='RETIRED' and not result['live_launch_authorized']
             print('COHORT GUARD PASS: '+stalled+' progress expired, entire owned group retired',flush=True)
             evidence=journal.inspect()
@@ -267,6 +302,7 @@ def main(unit,stalled=None,observed=None):
         assert readback(fd,expected=source)['populated']
         print('DELEGATED CGROUP PASS: two owned descendant leaves, recursive kill, empty subtree, supervisor survived',flush=True)
     finally:
+        if wire_b is not None:wire_b.close();wire_c.close()
         for rd in progress.values():
             try:os.close(rd)
             except OSError:pass

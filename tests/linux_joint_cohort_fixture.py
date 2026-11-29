@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import select
+import signal
 import socket
 import struct
 import subprocess
@@ -24,7 +25,11 @@ from tests.linux_delegated_cgroup_fixture import main as cohort_main, membership
 from tests.linux_observed_controller_fixture import pins
 
 UNIT=re.compile(r'max2tg-acceptance-[0-9]+-[0-9]+\.service')
-FAULTS=('observer_eof','observer_foreign')
+from tests.linux_live_cohort_fault_fixture import FAULTS as LIVE_FAULTS, crash_operator, verify_crashed_operator
+from app.live_mutation_channel import LiveMutationOperator
+from tests.linux_live_rotation_fixture import candidate
+
+FAULTS=('observer_eof','observer_foreign')+LIVE_FAULTS
 INT=array.array('i').itemsize
 
 
@@ -84,12 +89,90 @@ def supervisor(unit,path,parent_pid,fault):
             assert binding['pid']==os.getpid()
             ns=os.stat('/proc/self/ns/net')
             assert binding['namespace']==[ns.st_dev,ns.st_ino]
-            cohort_main(unit,fault,observed=(endpoint,control,binding,expiry))
+            if fault in LIVE_FAULTS:
+                mutation,mb,me=receive(control)
+                with mutation:
+                    permit,pb,pe=receive(control)
+                    with permit:
+                        assert mb==pb==binding and me==pe==expiry
+                        nonce=control.recv(49).decode('ascii')
+                        assert re.fullmatch('[0-9a-f]{48}',nonce)
+                        cohort_main(unit,fault,live=(endpoint,control,binding,expiry,mutation,permit,nonce))
+            else:cohort_main(unit,fault,observed=(endpoint,control,binding,expiry))
 
 
 def show(unit,key):
     return subprocess.run(['systemctl','show',unit,'-p',key,'--value'],
         check=True,capture_output=True,text=True,timeout=5).stdout.strip()
+
+
+def drive_live(control,handle,unit,folder,expiry,fault,*,local_owned=None):
+    old=pins(expiry);new=candidate(old)
+    pids={}
+    target=Path('/sys/fs/cgroup/system.slice')/unit/'max2tg-fixture'
+    def owned():
+        handle.check()
+        if local_owned is not None:return local_owned(pids)
+        if not pids:return not target.exists()
+        if {p.name for p in target.iterdir() if p.is_dir()}!=set(pids):return False
+        return all((target/name/'cgroup.procs').read_text().splitlines()==[str(pid)]
+            and not any(p.is_dir() for p in (target/name).iterdir()) for name,pid in pids.items())
+    ob,oc=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+    mu,mc=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+    qu,qb=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+    operator=None;observer=None;pid=None
+    try:
+        operator=LiveMutationOperator(qu,mu,folder,handle,old,new,operator_approved=True,verify_owned=owned)
+        observer=KernelObserver(ob,handle)
+        for s in (oc,mc,qb):
+            transfer(control,s,handle.binding(),expiry)
+            s.close()
+        nonce=operator.grant['nonce'].encode('ascii')
+        assert control.send(nonce)==len(nonce)
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline:
+            readable=select.select([ob,control],[],[],.05)[0]
+            if control in readable:
+                data,anc,flags,_=control.recvmsg(256)
+                assert data and not anc and not flags&(socket.MSG_TRUNC|socket.MSG_CTRUNC)
+                pids=json.loads(data.decode('ascii'))
+                assert set(pids)=={'broker','controller'} and all(type(p) is int and p>1 for p in pids.values())
+                assert len(set(pids.values()))==2 and owned()
+                break
+            if ob in readable:observer.once()
+        else:raise AssertionError('Live cohort admission timeout')
+        pid=os.fork()
+        if pid==0:
+            try:crash_operator(operator,handle,fault,(ob.fileno(),control.fileno()))
+            except BaseException:
+                import traceback
+                traceback.print_exc()
+                os._exit(1)
+            os._exit(2)
+        # Root observer and mutation worker are separate processes; only the
+        # child retains mutation endpoints and the durable intent lock.
+        operator.close()
+        deadline=time.monotonic()+6
+        count=0
+        while time.monotonic()<deadline:
+            result,status=os.waitpid(pid,os.WNOHANG)
+            if result:
+                pid=None
+                verify_crashed_operator(folder,handle,fault,status,old,new)
+                assert count>=1,'No fresh controller readback during rotation'
+                return
+            if ob.fileno()>2 and select.select([ob],[],[],.025)[0]:
+                if ob.recv(1,socket.MSG_PEEK):
+                    observer.once();count+=1
+                else:observer.close()
+        raise AssertionError('Mutation worker did not reach exact fault')
+    finally:
+        if pid is not None:
+            # Exact unreaped fork child, no PID discovery or external target.
+            os.kill(pid,signal.SIGKILL);os.waitpid(pid,0)
+        if observer is not None:observer.close()
+        if operator is not None:operator.close()
+        for s in (ob,oc,mu,mc,qu,qb):s.close()
 
 
 def coordinator(unit,uid,gid,fault):
@@ -130,29 +213,33 @@ def coordinator(unit,uid,gid,fault):
                     expiry=int(time.time())+40
                     assert prepare_fresh_policy(pins(expiry),observe=handle.observe,
                         install=lambda batch:handle._nft(['-f','-'],data=batch))['verified']
-                    left,right=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
-                    with left,right:
-                        observer=KernelObserver(left,handle)
-                        transfer(control,right,handle.binding(),expiry)
-                        right.close()
-                        admitted=False;post=0;total=0
-                        deadline=time.monotonic()+15
-                        while time.monotonic()<deadline:
-                            readable=select.select([left,control],[],[],1)[0]
-                            if control in readable:
-                                assert not admitted and control.recv(1)==b'A'
-                                admitted=True
-                            if left in readable:
-                                if admitted and post>=1:
-                                    if fault=='observer_foreign':
-                                        handle._nft(['add','table','inet','fixture_foreign'])
-                                        observer.once()
-                                    observer.close()
-                                    break
-                                observer.once();total+=1
-                                if admitted:post+=1
-                        else:raise AssertionError('Joint fixture did not reach admitted fault')
-                        assert admitted and total>=3 and post==1
+                    if fault in LIVE_FAULTS:
+                        with tempfile.TemporaryDirectory(prefix='m2tg-live-fence-') as folder:
+                            drive_live(control,handle,unit,folder,expiry,fault)
+                    else:
+                        left,right=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+                        with left,right:
+                            observer=KernelObserver(left,handle)
+                            transfer(control,right,handle.binding(),expiry)
+                            right.close()
+                            admitted=False;post=0;total=0
+                            deadline=time.monotonic()+15
+                            while time.monotonic()<deadline:
+                                readable=select.select([left,control],[],[],1)[0]
+                                if control in readable:
+                                    assert not admitted and control.recv(1)==b'A'
+                                    admitted=True
+                                if left in readable:
+                                    if admitted and post>=1:
+                                        if fault=='observer_foreign':
+                                            handle._nft(['add','table','inet','fixture_foreign'])
+                                            observer.once()
+                                        observer.close()
+                                        break
+                                    observer.once();total+=1
+                                    if admitted:post+=1
+                            else:raise AssertionError('Joint fixture did not reach admitted fault')
+                            assert admitted and total>=3 and post==1
                     assert child.wait(timeout=10)==0
                     assert show(unit,'LoadState')=='not-found'
                     assert not (Path('/sys/fs/cgroup/system.slice')/unit).exists()

@@ -124,3 +124,10 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] Hosted CI нового live mutation кандидата, совместная аварийная приёмка с внешним cgroup retirement и отказом оператора.
 
 Доказательства: docs/SAAS_BOUND_LIVE_MUTATION_20261129.md.
+
+- [x] PR #95 7/7 CI, exact tree main 8b7d36f; PR #96 7/7 CI, совместная live mutation с настоящими TLS и отдельными процессами подтверждена hosted.
+- [x] Повтор 4 h: run 46251682309, exact 9d89584, выполняется с 10:19:42 UTC 29.11.2026; итог не получен.
+- [x] Оба аварийных режима фактического SIGKILL mutation worker до/после применения: IN_FLIGHT current/replacement, отказ adoption, прекращение heartbeat, независимая остановка точных дочерних процессов; 6/6 повторных Linux испытаний, 1250 pytest.
+- [ ] Hosted joint delegated cgroup acceptance обоих live fault сценариев, exact CI; отказ самого внешнего supervisor и физическая потеря хоста остаются отдельными границами.
+
+Доказательства: docs/SAAS_LIVE_OPERATOR_CRASH_COHORT_20261129.md.

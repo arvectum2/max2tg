@@ -4,6 +4,10 @@ on:
     paths:
       - '.github/workflows/joint-cohort-acceptance.yml'
       - 'tests/linux_joint_cohort_fixture.py'
+      - 'tests/linux_live_cohort_fault_fixture.py'
+      - 'tests/linux_live_operator_crash_fixture.py'
+      - 'app/live_mutation_channel.py'
+      - 'app/rotation_fence.py'
       - 'tests/test_joint_cohort_bootstrap.py'
       - 'tests/linux_delegated_cgroup_fixture.py'
       - 'tests/linux_observed_controller_fixture.py'
@@ -39,11 +43,11 @@ jobs:
           sudo -n apt-get install --yes --no-install-recommends nftables iproute2 util-linux
       - name: Check descriptor transfer and observation protocol
         run: python -m unittest tests.test_joint_cohort_bootstrap tests.test_kernel_observer -v
-      - name: Retire exact admitted cohort on observer loss and foreign kernel policy
+      - name: Retire exact admitted cohort on observer loss, foreign policy and live mutation operator death
         run: |
           set -eu
-          for fault in observer_eof observer_foreign; do
-            case "$fault" in observer_eof) suffix=4;; observer_foreign) suffix=5;; esac
+          for fault in observer_eof observer_foreign live_before_apply live_after_apply; do
+            case "$fault" in observer_eof) suffix=4;; observer_foreign) suffix=5;; live_before_apply) suffix=6;; live_after_apply) suffix=7;; esac
             unit="max2tg-acceptance-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}${suffix}.service"
             sudo -n "$(command -v python)" -B -m tests.linux_joint_cohort_fixture "$unit" "$(id -u)" "$(id -g)" "$fault"
           done
