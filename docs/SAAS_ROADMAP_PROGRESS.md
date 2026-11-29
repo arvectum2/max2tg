@@ -146,3 +146,13 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] Гостевая ARM64 сборка и three-cycle rehearsal, затем day только после принятия 4 h и точного CI.
 
 Доказательства: docs/SAAS_DAY_PREPARATION_20261129.md.
+
+- [x] Native ARM64 образ e190b75 собран в гостевой VM, image f67045f8db0a, 19 GiB free / 3470 MiB available. Compose v2 установлен после обнаружения missing plugin; первая подготовка завершилась cleanup PASS, повторная трёхцикловая приёмка запущена.
+- [x] Stage 3: одноразовая ссылка только из нового прямого личного сообщения, защита от forward/edit/wrong actor, /status только свои конфигурационные счётчики; 37/37 целевых, 1270 pytest.
+- [ ] CI кандидатов #99 и private-account-command; завершение гостевого rehearsal, 4 h result, day dispatch и реальные аккаунты.
+
+Доказательства: docs/SAAS_PRIVATE_ACCOUNT_COMMAND_20261129.md.
+
+- [x] Guest TLS mount исправлен для UMask 0077; реальная загрузка cert/key от UID65532 PASS, точный ARM64 образ b0128ec, initial 4+4 и mixed anchor подтверждены; краткий guest soak выполняется.
+- [x] Совместный кандидат #99/#100: 41 целевой, 1271 pytest, Spec Kit 8/8.
+- [ ] Итог guest soak, CI обоих PR и результат 4 h; day не запущен.
