@@ -176,3 +176,9 @@ P0.5b / P2.2b: синтетический Linux-контур, личная ве�
 - [ ] HTTPS Mini App, managed shared poller, isolated browser authorization lifetime, реальная MAX авторизация; суточный запуск готов, не инициирован.
 
 Доказательства: docs/SAAS_MINIAPP_ADMISSION_20261129.md.
+
+- [x] Суточный прогон запущен один раз: exact 9f7dc60, native ARM64, unit max2tg-day-run-9f7dc60.service, 2026-11-29 15:41:56 UTC; 4+4 initial и mixed anchor подтверждены, итог pending.
+- [x] Mini App entry: opt-in WebApp button, HTTPS-only WSGI boundary, same-origin admission UI, 63 targeted Python + 4 Node tests, no browser authority.
+- [ ] CI кандидата, реальная совместимость Telegram WebView, интеграция общего poller, изолированное окно MAX, фактическая авторизация.
+
+Доказательства: docs/SAAS_MINIAPP_ENTRY_AND_DAY_START_20261129.md.

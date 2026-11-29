@@ -133,12 +133,14 @@ async def private_account_command(update,plane):
         else:await msg.reply_text(text,reply_markup=markup)
 
 
-def build_telegram_application(token:str,engine:TelegramGatewayEngine):
+def build_telegram_application(token:str,engine:TelegramGatewayEngine,*,miniapp=None):
     """One PTB getUpdates consumer; caller must explicitly start it.
 
     This is a runnable ingress/control adapter, but the P2.1 workers are NOT
     yet wired to the shared bot for outbound API calls; see P2.2 roadmap.
     """
+    if miniapp is not None and miniapp.admission.plane is not engine.plane:
+        raise ValueError('Mini App registry mismatch')
     from telegram import Update
     from telegram.ext import ApplicationBuilder,TypeHandler
 
@@ -150,7 +152,7 @@ def build_telegram_application(token:str,engine:TelegramGatewayEngine):
         query=getattr(update,'callback_query',None)
         if query is not None and isinstance(query.data,str) and query.data.startswith('account:'):
             from app.bot_account_menu import account_menu_callback
-            await account_menu_callback(update,engine.plane,bot_id=context.bot.id)
+            await account_menu_callback(update,engine.plane,bot_id=context.bot.id,miniapp=miniapp)
             return
         if chat and chat.type=="private":
             await private_account_command(update,engine.plane)

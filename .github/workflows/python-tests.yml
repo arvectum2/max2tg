@@ -56,6 +56,8 @@ jobs:
           node-version: "26.13.1"
       - name: Check watcher syntax, without accessing browser or credentials
         run: node --check scripts/max2tg-session-watch.js
+      - name: Check Mini App admission screen without network or credentials
+        run: node --test tests/miniapp-entry.test.js
 
   docker-image:
     name: Build isolated Python 3.15 runtime image

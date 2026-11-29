@@ -35,7 +35,7 @@ def account_page(plane,actor,page):
         for label,target in line] for line in buttons])
 
 
-async def account_menu_callback(update,plane,*,bot_id):
+async def account_menu_callback(update,plane,*,bot_id,miniapp=None):
     """Only the actor's private bot message. No identity in callback data."""
     q=getattr(update,'callback_query',None)
     if q is None:return
@@ -58,6 +58,18 @@ async def account_menu_callback(update,plane,*,bot_id):
     except sqlite3.Error:
         await q.answer('Временно недоступно.',show_alert=True)
         return
+    if page=='connect' and miniapp is not None and miniapp.admission.plane is plane:
+        try:
+            button=miniapp.button(actor.id)
+        except (PermissionError,ValueError,KeyError):
+            pass
+        except sqlite3.Error:
+            await q.answer('Временно недоступно.',show_alert=True)
+            return
+        else:
+            text=('Подключение MAX\n\nВстроенное окно проверит принадлежность аккаунта. '
+                  'Вход в MAX ещё не подключён. Не отправляй пароли и коды в чат.')
+            markup=InlineKeyboardMarkup([[button],*markup.inline_keyboard])
     await q.answer()
     from telegram.error import BadRequest
     try:await q.edit_message_text(text,reply_markup=markup)
