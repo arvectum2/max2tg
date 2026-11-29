@@ -14,6 +14,7 @@ async def test_membership_guard_holds_queues_then_revokes(tmp_path):
     r=CapsuleRegistry(tmp_path/'registry');o=SharedOnboarding(r);b=bot();sid=o.reserve(REQ,ACTOR,FORUM)
     await o.verify_forum(REQ,b);o.confirm_provisioned(REQ,check=lambda *_:True);await o.activate(REQ,b,check=lambda *_:True);o.plane.bind_topic(sid,42,77,ACTOR)
     short=tempfile.TemporaryDirectory(prefix='m2fg-',dir='/tmp');g=SharedGatewayRuntime(r,b,channels={sid:Path(short.name)},external_only=True,managed=True)
+    assert g.guard.ttl==30 and g.guard.refresh_after==18
     clock=[100];g.guard.clock=lambda:clock[0]
     try:
         await g.start();assert g.guard.allowed(sid)

@@ -16,6 +16,10 @@ on:
       - 'tests/supervised_proxy_fixture.py'
       - 'tests/synthetic_mixed_load.py'
       - 'tests/soak_observe.py'
+      - 'app/forum_guard.py'
+      - 'app/shared_gateway_runtime.py'
+      - 'tests/test_forum_guard.py'
+      - 'tests/test_forum_scale.py'
       - '.github/workflows/hour-soak-acceptance.yml'
   workflow_dispatch:
 permissions:
