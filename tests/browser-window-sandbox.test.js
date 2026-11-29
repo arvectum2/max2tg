@@ -9,6 +9,7 @@ const os = require("node:os");
 const path = require("node:path");
 const {once} = require("node:events");
 const {setTimeout:delay} = require("node:timers/promises");
+const {createRelay}=require("./browser-window-relay");
 
 class Browser {
     constructor(profile,chrome) {
@@ -57,7 +58,7 @@ class Browser {
         const {sessionId}=await this.call("Target.attachToTarget",{targetId,flatten:true});
         return {
             call:(m,p)=>this.call(m,p,sessionId),
-            evaluate:async expression=>(await this.call("Runtime.evaluate",{expression,returnByValue:true},sessionId)).result.value
+            evaluate:async expression=>(await this.call("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true},sessionId)).result.value
         };
     }
     async close() {
@@ -85,13 +86,18 @@ async function main() {
     const chrome=process.argv[2];assert(path.isAbsolute(chrome));
     const root=fs.mkdtempSync(path.join(os.tmpdir(),"m2tg-browser-"));
     fs.chmodSync(root,0o700);
-    const server=http.createServer((_req,res)=>{
+    const relay=createRelay();
+    const server=http.createServer(async(req,res)=>{
+        try {
+            if(await relay.handle(req,res))return;
+        }catch{res.destroy();return}
+        if(req.url!=="/"){res.writeHead(404);res.end();return}
         res.writeHead(200,{"Content-Type":"text/html","Cache-Control":"no-store"});
         res.end('<!doctype html><title>Synthetic window</title><button id="test" style="position:absolute;left:20px;top:20px;width:200px;height:60px">Synthetic action</button><script>document.getElementById("test").onclick=()=>localStorage.setItem("marker","fixture-only")</script>');
     });
     server.listen(0,"127.0.0.1");await once(server,"listening");
     const url="http://127.0.0.1:"+server.address().port+"/";
-    async function session(name,first){
+    async function session(name,first,source=null){
         const profile=path.join(root,name);fs.mkdirSync(profile,{mode:0o700});
         const browser=new Browser(profile,chrome);
         let primary;
@@ -115,6 +121,30 @@ async function main() {
             const frame=await page.call("Page.captureScreenshot",{format:"png"});
             assert(Buffer.from(frame.data,"base64").subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])));
             console.log("SYNTHETIC SANDBOXED WINDOW PASS",name);
+            if(first){
+                await page.evaluate("localStorage.removeItem('marker')");
+                const relayPath=relay.publish(Buffer.from(frame.data,"base64"),async(x,y)=>{
+                    for(const type of ["mousePressed","mouseReleased"])
+                        await page.call("Input.dispatchMouseEvent",{type,x,y,button:"left",clickCount:1});
+                    await waitFor(async()=>await page.evaluate("localStorage.getItem('marker')")==="fixture-only");
+                });
+                try{await session("second",false,{relayPath,page})}
+                finally{relay.close()}
+            }else{
+                assert(source);
+                const viewerUrl=new URL(source.relayPath,url).href;
+                await visit(page,viewerUrl,"document.getElementById('frame')?.naturalWidth > 0");
+                const dimensions=await page.evaluate("(()=>{const i=document.getElementById('frame');const r=i.getBoundingClientRect();return {x:Math.round(r.left+60*r.width/i.naturalWidth),y:Math.round(r.top+45*r.height/i.naturalHeight),width:i.naturalWidth,height:i.naturalHeight}})()");
+                assert(dimensions.width>220&&dimensions.height>80);
+                for(const type of ["mousePressed","mouseReleased"])
+                    await page.call("Input.dispatchMouseEvent",{type,x:dimensions.x,y:dimensions.y,button:"left",clickCount:1});
+                await waitFor(async()=>await page.evaluate("document.getElementById('status').textContent")==="Synthetic click confirmed");
+                assert.equal(await source.page.evaluate("localStorage.getItem('marker')"),"fixture-only");
+                assert.equal(await page.evaluate("localStorage.getItem('marker')"),null);
+                const replay=await page.evaluate("fetch('./click',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({x:60,y:45})}).then(r=>r.status)");
+                assert.equal(replay,403);
+                console.log("CROSS-PROFILE PNG DISPLAY AND ONE-USE SYNTHETIC CLICK PASS");
+            }
         } catch(err) {
             primary=err;
             console.error("PRIMARY BROWSER FAILURE",err.message,"protocol bytes:",browser.receivedBytes,"stderr:",browser.diagnostic);
@@ -127,7 +157,7 @@ async function main() {
             }
         }
     }
-    try {await session("first",true);await session("second",false)}
+    try {await session("first",true)}
     finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));fs.rmSync(root,{recursive:true,force:true})}
     console.log("TWO FRESH BROWSER PROFILES PASS; no external network, credentials or screenshot retained");
 }

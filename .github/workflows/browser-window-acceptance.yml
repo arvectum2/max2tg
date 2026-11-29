@@ -4,6 +4,8 @@ on:
     paths:
       - 'app/miniapp_window_owner.py'
       - 'tests/browser-window-sandbox.test.js'
+      - 'tests/browser-window-relay.js'
+      - 'app/miniapp_ui/screen.css'
       - '.github/workflows/browser-window-acceptance.yml'
 permissions:
   contents: read
