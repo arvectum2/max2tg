@@ -14,6 +14,8 @@ on:
       - 'app/browser_deadline.py'
       - 'tests/browser-window-sandbox.test.js'
       - 'tests/browser-window-relay.js'
+      - 'tests/browser-bound-preview.js'
+      - 'tests/bound_preview_authority.py'
       - 'app/miniapp_ui/screen.css'
       - '.github/workflows/browser-window-acceptance.yml'
 permissions:
