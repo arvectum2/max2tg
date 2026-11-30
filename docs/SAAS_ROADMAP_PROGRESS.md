@@ -226,3 +226,10 @@ Evidence: docs/SAAS_BROWSER_CRASH_CONTAINMENT_20261129.md.
 - [ ] Authenticated production display transport, actual isolated launch and MAX/Telegram acceptance; full exact CI #110 pending.
 
 Evidence: docs/SAAS_BROWSER_HARD_DEADLINE_20261129.md.
+
+- [x] #110 7/7 hosted CI, exact main cf044e0.
+- [x] Authenticated window reservation projection and cancel/retirement UI (#111 bfc6209), 60 focused, 9 Node.
+- [ ] Final hosted CI; actual browser display transport and real MAX/Telegram acceptance.
+- [ ] Day near completion: 97824/97824 sampled, final=false, no final acceptance yet.
+
+Evidence: docs/SAAS_AUTHENTICATED_WINDOW_STATUS_20261130.md.
