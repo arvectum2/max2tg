@@ -13,7 +13,7 @@ from app.shared_gateway_runtime import SharedGatewayRuntime
 from app.isolated_worker_runtime import IsolatedWorkerRuntime
 from app.max_client import MaxMessage
 from app.recovery_manifest import RecoveryAnchor
-from app.coordinated_backup import capture_delivery_state,materialize_verified,GATEWAY,WORKER
+from app.coordinated_backup import capture_delivery_state,materialize_verified,GATEWAY,WORKER,quiesce_miniapp_for_backup
 from app.restored_start_gate import launch_verified_restore
 from app.encrypted_storage import create_key
 from app.encrypted_credentials import install_encrypted_worker
@@ -67,6 +67,26 @@ async def test_capture_and_materialize_real_stopped_runtime(tmp_path):
         finally:provision.close()
         with pytest.raises(PermissionError,match='every external capsule'):capture('snapshot-partial',workers={sessions[0][0]:states[sessions[0][0]]})
         assert not list(output.iterdir())
+        # Refuse to snapshot an invitation even if its wall-clock expiry
+        # has passed. This is a disposable fixture, not a live registry.
+        from app.miniapp_admission import MiniAppAdmission
+        from app.telegram_control_plane import TelegramControlPlane
+        rr=CapsuleRegistry(registry.root)
+        try:
+            sid,actor,_=sessions[0]
+            rr.set_active(sid,False)
+            admission=MiniAppAdmission(TelegramControlPlane(rr))
+            admission.issue(actor,admission.plane.owner(actor),sid)
+            rr.db.execute('UPDATE miniapp_grants SET expires=0')
+            with pytest.raises(PermissionError,match='Unrevoked Mini App invitation'):
+                capture('snapshot-pending-admission')
+            assert not list(output.iterdir()) and not anchor.path.exists()
+            with pytest.raises(PermissionError):quiesce_miniapp_for_backup(registry.root,states,anchor,provisioning_stopped=True,operator_approved=False)
+            with pytest.raises(PermissionError):quiesce_miniapp_for_backup(registry.root,{sid:states[sid]},anchor,provisioning_stopped=True,operator_approved=True)
+            assert quiesce_miniapp_for_backup(registry.root,states,anchor,provisioning_stopped=True,operator_approved=True)=={'revoked_invitations':1,'cancelled_requests':0}
+            assert quiesce_miniapp_for_backup(registry.root,states,anchor,provisioning_stopped=True,operator_approved=True)=={'revoked_invitations':0,'cancelled_requests':0}
+            rr.set_active(sid,True)
+        finally:rr.close()
         target,record=capture('snapshot-001');assert len(record['manifest'])==11
         restored,evidence=materialize_verified(target,restores,anchor,name='snapshot-restore');assert evidence['members']==11 and evidence['structural_only']
         assert not any('secret' in n or n.endswith('key') for n in record['manifest'])
@@ -111,6 +131,24 @@ async def test_capture_and_materialize_real_stopped_runtime(tmp_path):
         corrupt=newroot/'inbox.sqlite3';original=corrupt.read_bytes();corrupt.write_bytes(original+b'x')
         with pytest.raises(PermissionError,match='differs'):await launch_verified_restore(anchor,newroot,layout,secret_keys=secret_keys,start=unexpected)
         corrupt.write_bytes(original);unexpected.assert_not_awaited();assert not anchor._load()['dirty']
+        # Even a structurally valid old checkpoint with its own clean
+        # anchor cannot reintroduce an unrevoked invitation.
+        unsafe=base/'legacy-snapshot';shutil.copytree(restored,unsafe)
+        unsafe_anchor_dir=base/'legacy-anchor';unsafe_anchor_dir.mkdir(mode=0o700)
+        unsafe_anchor=RecoveryAnchor(unsafe_anchor_dir)
+        with closing(sqlite3.connect(unsafe/'gateway-capsules.sqlite3',isolation_level=None)) as db:
+            sid,actor,_=sessions[0]
+            owner=db.execute('SELECT user_id FROM capsules WHERE session_id=?',(sid,)).fetchone()[0]
+            db.execute('INSERT INTO miniapp_grants VALUES(?,?,?,?,?,NULL)',('a'*64,str(actor),owner,sid,0))
+            db.execute('PRAGMA journal_mode=DELETE')
+        unsafe_anchor.capture(unsafe,set(record['manifest']),quiescent=True)
+        shutil.copy2(unsafe/'gateway-capsules.sqlite3',newroot/'capsules.sqlite3')
+        try:
+            with pytest.raises(PermissionError,match='Unrevoked Mini App invitation'):
+                await launch_verified_restore(unsafe_anchor,newroot,layout,secret_keys=secret_keys,start=unexpected)
+            unexpected.assert_not_awaited()
+            assert not unsafe_anchor._load()['dirty']
+        finally:shutil.copy2(restored/'gateway-capsules.sqlite3',newroot/'capsules.sqlite3')
         assert await launch_verified_restore(anchor,newroot,layout,secret_keys=secret_keys,start=start)=='started'
         with pytest.raises(PermissionError,match='Dirty anchor'):await launch_verified_restore(anchor,newroot,layout,secret_keys=secret_keys,start=unexpected)
         unexpected.assert_not_awaited()

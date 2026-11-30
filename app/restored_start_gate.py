@@ -13,6 +13,7 @@ from app.runtime_lock import RuntimeLock
 from app.capsule_registry import TENANT_ID
 from app.worker_secrets import load_worker_secret
 from app.worker_provision import _read
+from app.miniapp_backup_fence import assert_admission_quiescent
 
 
 async def launch_verified_restore(anchor:RecoveryAnchor,registry,workers,*,start,secret_keys=None):
@@ -48,6 +49,7 @@ async def launch_verified_restore(anchor:RecoveryAnchor,registry,workers,*,start
                 if not hmac.compare_digest(_digest(p),record['manifest'][name]):raise PermissionError('Restored delivery state differs from checkpoint')
             _private_dir(root/'tenants')
             with closing(sqlite3.connect((root/'capsules.sqlite3').as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+                assert_admission_quiescent(db)
                 rows=db.execute('SELECT session_id,telegram_mode,credential_mode,tg_chat_id FROM capsules').fetchall()
                 if {r[0] for r in rows}!=set(paths) or any(m!='shared' or c!='external' for _,m,c,_ in rows):raise PermissionError('Restored tenant set mismatch')
                 for sid,_,_,forum in rows:
