@@ -66,3 +66,41 @@ async def test_required_binding_gates_activation_and_runtime(tmp_path):
         with pytest.raises(PermissionError):await o.activate(REQ,b,*args)
         assert o.status(REQ)['state']=='PAUSED'
     finally:o.close();r.close()
+
+
+@pytest.mark.asyncio
+async def test_bound_rotation_denied_without_changing_either_envelope(tmp_path):
+    from app.encrypted_storage import create_key
+    from app.encrypted_credentials import rotate_encrypted_worker
+    from app.worker_provision import prepare_worker
+    state,channel,secret,key=layout(tmp_path,SID)
+    assert prepare_worker(state,channel,secret,SID,101,-10001,b'x'*32,key_path=key)
+    new=key.parent/'replacement.key';create_key(new,'max:'+SID)
+    async def probe(_):
+        with pytest.raises(BlockingIOError):
+            rotate_encrypted_worker(secret,SID,key,new,state=state)
+        return 100
+    await bind_initial(state,secret,SID,key,probe=probe)
+    paths=[secret/'max.enc',secret/'account.enc']
+    before=[p.read_bytes() for p in paths]
+    with pytest.raises(PermissionError,match='coordinated key migration'):
+        rotate_encrypted_worker(secret,SID,key,new,state=state)
+    assert [p.read_bytes() for p in paths]==before
+    assert bound_viewer(secret,SID,key,required=True)==100
+    assert load_encrypted_worker(secret,SID,key)['session_id']==SID
+    with pytest.raises(ValueError):load_encrypted_worker(secret,SID,new)
+
+
+@pytest.mark.asyncio
+async def test_initial_binding_rejects_changed_credential_evidence(tmp_path):
+    from app.encrypted_storage import seal,load_key
+    import json
+    state,channel,secret,key=layout(tmp_path,SID)
+    async def probe(_):
+        # Synthetic noncooperative writer changes the exact candidate.
+        values=dict(load_encrypted_worker(secret,SID,key),MAX_TOKEN='other-synthetic')
+        (secret/'max.enc').write_bytes(seal(json.dumps(values).encode(),load_key(key,'max:'+SID),'max:'+SID,'credentials'))
+        return 100
+    with pytest.raises(PermissionError,match='Credential evidence changed'):
+        await bind_initial(state,secret,SID,key,probe=probe)
+    assert not (secret/'account.enc').exists()
