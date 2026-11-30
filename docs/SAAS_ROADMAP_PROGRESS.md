@@ -233,3 +233,9 @@ Evidence: docs/SAAS_BROWSER_HARD_DEADLINE_20261129.md.
 - [ ] Day near completion: 97824/97824 sampled, final=false, no final acceptance yet.
 
 Evidence: docs/SAAS_AUTHENTICATED_WINDOW_STATUS_20261130.md.
+
+- [x] Signed synthetic browser preview in actual separate Chromium profile PASS (682f024, 46449263113), exact grant/proof/reservation checked per read, cancel denial, 1358 pytest, 61 focused, Node 10/10.
+- [ ] Full CI #111/#112, production authorization approach and actual Telegram client integration; no real MAX credentials or public endpoint.
+- [ ] Day active 98384/98384 observed effects, final=false.
+
+Evidence: docs/SAAS_BOUND_SYNTHETIC_PREVIEW_20261130.md.

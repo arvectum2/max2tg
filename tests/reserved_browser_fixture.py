@@ -49,9 +49,9 @@ def baseline():
     return ancestors
 
 
-def signed():
-    fields={'auth_date':str(int(time.time())),'query_id':'fixture-only',
-            'user':json.dumps({'id':ACTOR})}
+def signed(actor=ACTOR,query="fixture-only"):
+    fields={'auth_date':str(int(time.time())),'query_id':query,
+            'user':json.dumps({'id':actor})}
     secret=hmac.digest(b'WebAppData',BOT.encode(),'sha256')
     message='\n'.join(k+'='+v for k,v in sorted(fields.items())).encode()
     fields['hash']=hmac.new(secret,message,hashlib.sha256).hexdigest()
@@ -79,13 +79,18 @@ async def scenario(node,script,chrome,*,cancel):
                 assert admission.request_state(token,proof,BOT,include_window=True)=={
                     'request_state':'WAITING','window_state':'RESERVED'}
                 lifecycle=WindowLifecycle(window,fence)
+                config=root/'synthetic-preview.json'
+                config.write_text(json.dumps({'registry':str(registry.root),'key':key,
+                    'grant':token,'proof':proof,'foreign_proof':signed(222),
+                    'changed_proof':signed(query='different')}))
+                config.chmod(0o600)
                 process=None;cancelled=False;retired=False
                 logfile=root/'synthetic-browser.log'
                 with logfile.open('wb') as output:
                     async def operate(_reservation):
                         nonlocal process,cancelled
                         command=[node,script,chrome]+(['--hold-for-cancel'] if cancel else [])
-                        process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=output,stderr=subprocess.STDOUT)
+                        process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=output,stderr=subprocess.STDOUT,env=dict(os.environ,M2TG_SYNTHETIC_PREVIEW_CONFIG=str(config)))
                         while process.poll() is None:
                             assert window.valid()
                             if cancel and b'SYNTHETIC WINDOWS HELD FOR CANCELLATION' in logfile.read_bytes():

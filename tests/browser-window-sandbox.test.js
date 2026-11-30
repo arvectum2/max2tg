@@ -10,6 +10,7 @@ const path = require("node:path");
 const {once} = require("node:events");
 const {setTimeout:delay} = require("node:timers/promises");
 const {createRelay}=require("./browser-window-relay");
+const {loadFixture}=require("./browser-bound-preview");
 
 class Browser {
     constructor(profile,chrome) {
@@ -87,9 +88,11 @@ async function main() {
     const root=fs.mkdtempSync(path.join(os.tmpdir(),"m2tg-browser-"));
     fs.chmodSync(root,0o700);
     const relay=createRelay();
+    const bound=process.env.M2TG_SYNTHETIC_PREVIEW_CONFIG?loadFixture(process.env.M2TG_SYNTHETIC_PREVIEW_CONFIG):null;
     const server=http.createServer(async(req,res)=>{
         try {
             if(await relay.handle(req,res))return;
+            if(bound&&await bound.preview.handle(req,res))return;
         }catch{res.destroy();return}
         if(req.url!=="/"){res.writeHead(404);res.end();return}
         res.writeHead(200,{"Content-Type":"text/html","Cache-Control":"no-store"});
@@ -128,7 +131,7 @@ async function main() {
                         await page.call("Input.dispatchMouseEvent",{type,x,y,button:"left",clickCount:1});
                     await waitFor(async()=>await page.evaluate("localStorage.getItem('marker')")==="fixture-only");
                 });
-                try{await session("second",false,{relayPath,page})}
+                try{await session("second",false,{relayPath,page,frame:Buffer.from(frame.data,"base64")})}
                 finally{relay.close()}
             }else{
                 assert(source);
@@ -144,6 +147,34 @@ async function main() {
                 const replay=await page.evaluate("fetch('./click',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({x:60,y:45})}).then(r=>r.status)");
                 assert.equal(replay,403);
                 console.log("CROSS-PROFILE PNG DISPLAY AND ONE-USE SYNTHETIC CLICK PASS");
+                async function readBound(proof,grant,display=false){
+                    return page.evaluate(`(async()=>{
+                        const r=await fetch("/fixture-bound-frame",{method:"POST",credentials:"omit",cache:"no-store",
+                            redirect:"error",headers:{"Content-Type":"application/json"},
+                            body:JSON.stringify(${JSON.stringify({grant,initData:proof})})});
+                        if(r.ok&&${display}){
+                            if(r.headers.get("content-type")!=="image/png")throw Error("Unexpected image");
+                            const img=document.getElementById("bound-frame");
+                            img.src=URL.createObjectURL(await r.blob());
+                            await img.decode();
+                            return img.naturalWidth>220&&img.naturalHeight>80?200:500;
+                        }
+                        return r.status;
+                    })()`);
+                }
+                if(bound){
+                    // Revoke the earlier synthetic click relay before the
+                    // separately authenticated read-only preview.
+                    relay.close();
+                    bound.preview.publish(source.frame);
+                    await visit(page,new URL("/fixture-bound-view",url).href,"document.getElementById('bound-frame')!==null");
+                    const c=bound.config;
+                    assert.equal(await readBound(c.foreign_proof,c.grant),403);
+                    assert.equal(await readBound(c.changed_proof,c.grant),403);
+                    assert.equal(await readBound(c.proof,"a".repeat(43)),403);
+                    assert.equal(await readBound(c.proof,c.grant,true),200);
+                    console.log("SIGNED SYNTHETIC PREVIEW DISPLAY PASS; wrong actor/proof/grant denied");
+                }
                 if(process.argv[3]==="--hold-for-cancel"){
                     console.log("SYNTHETIC WINDOWS HELD FOR CANCELLATION");
                     // A private inherited pipe, no external control endpoint.
@@ -151,6 +182,10 @@ async function main() {
                         process.stdin.once("end",resolve);
                         process.stdin.resume();
                     });
+                    if(bound){
+                        assert.equal(await readBound(bound.config.proof,bound.config.grant),403);
+                        console.log("CANCELLED SIGNED SYNTHETIC PREVIEW DENIED");
+                    }
                 }
             }
         } catch(err) {
@@ -166,7 +201,7 @@ async function main() {
         }
     }
     try {await session("first",true)}
-    finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));fs.rmSync(root,{recursive:true,force:true})}
+    finally {if(bound)bound.preview.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));fs.rmSync(root,{recursive:true,force:true})}
     console.log("TWO FRESH BROWSER PROFILES PASS; no external network, credentials or screenshot retained");
 }
 main().catch(e=>{console.error(e.message);process.exitCode=1});
