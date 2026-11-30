@@ -245,3 +245,8 @@ Evidence: docs/SAAS_BOUND_SYNTHETIC_PREVIEW_20261130.md.
 - [ ] Day active 98864/98864 sampled, final=false.
 
 Evidence: docs/SAAS_PRIVATE_WEBVIEW_PILOT_20261130.md.
+
+- [x] Synthetic 24h day soak PASS exact 9f7dc60: 99840/99840, 960 cycles, 86404.69 s, cleanup 0 containers/volumes. Evidence docs/SAAS_DAY_ACCEPTANCE_20261130.md.
+- [x] #111/#112 14/14 hosted checks PASS, exact main bae87c3. #113 retargeted; new test bot deferred by owner.
+- [x] Mini App backup/restore admission fence, explicit offline revocation preserving replay history, old clean anchor negative test; 37 targeted. Full candidate CI pending. Evidence docs/SAAS_MINIAPP_RECOVERY_FENCE_20261130.md.
+- [ ] Actual iPhone pilot and real MAX account acceptance deferred; no production deployment.

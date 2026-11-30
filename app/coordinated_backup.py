@@ -10,6 +10,7 @@ from pathlib import Path
 from app.recovery_manifest import RecoveryAnchor,_private_dir,_file,_members
 from app.runtime_lock import RuntimeLock
 from app.capsule_registry import TENANT_ID
+from app.miniapp_backup_fence import assert_admission_quiescent,revoke_pending_admissions
 
 GATEWAY=('capsules.sqlite3','inbox.sqlite3','telegram-egress.sqlite3')
 WORKER=('tg-outbound.sqlite3','to-telegram.sqlite3','topics.json','worker-acl.json')
@@ -51,12 +52,42 @@ def _publish_directory(parent,name,files):
     stage=Path(tempfile.mkdtemp(prefix='.backup-',dir=parent))
     try:
         for output,source in files.items():_copy(source,stage/output)
+        # Check the exact copied registry as well as the source before
+        # publishing or advancing the independent recovery anchor.
+        with closing(sqlite3.connect((stage/'gateway-capsules.sqlite3').as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+            assert_admission_quiescent(db)
         _members(stage,files);_sync_dir(stage)
         # Trusted single operator; no concurrent destination writers.
         if target.exists() or target.is_symlink():raise FileExistsError('Snapshot already exists')
         stage.rename(target);_sync_dir(parent);return target
     finally:
         if stage.exists():shutil.rmtree(stage)
+
+
+def quiesce_miniapp_for_backup(registry,workers,anchor:RecoveryAnchor,*,provisioning_stopped,operator_approved):
+    """Explicit offline maintenance, separate from capture and restore."""
+    if provisioning_stopped is not True or operator_approved is not True:
+        raise PermissionError('Stopped provisioning and explicit revocation required')
+    root=_private_dir(registry)
+    if type(workers) is not dict or not workers or any(type(sid) is not str or not TENANT_ID.fullmatch(sid) for sid in workers):
+        raise ValueError('Explicit worker set required')
+    states={sid:_private_dir(path) for sid,path in workers.items()}
+    _disjoint([root,anchor.root,*states.values()])
+    with ExitStack() as stack:
+        a=RuntimeLock(anchor.root/'backup.lock');stack.callback(a.close)
+        _lock(stack,root,'shared-gateway.lock')
+        _lock(stack,root,'shared-provisioning.lock')
+        for sid in sorted(states):_lock(stack,states[sid],'worker.lock')
+        with closing(sqlite3.connect(_file(root,'capsules.sqlite3').as_uri()+'?mode=rw',uri=True,isolation_level=None)) as db:
+            db.execute('PRAGMA foreign_keys=ON')
+            rows=db.execute('SELECT session_id,telegram_mode,credential_mode,tg_chat_id FROM capsules').fetchall()
+            if {r[0] for r in rows}!=set(states) or any(m!='shared' or c!='external' for _,m,c,_ in rows):
+                raise PermissionError('Revocation requires every external capsule')
+            for sid,_,_,forum in rows:
+                owner=db.execute('SELECT o.tg_user_id FROM tg_owners o JOIN capsules c ON c.user_id=o.user_id WHERE c.session_id=?',(sid,)).fetchone()
+                if not owner or json.loads(_file(states[sid],'worker-acl.json').read_text())!={'sid':sid,'actor':int(owner[0]),'forum':int(forum)}:
+                    raise PermissionError('Worker ACL identity mismatch')
+            return revoke_pending_admissions(db,operator_approved=True)
 
 
 def capture_delivery_state(registry,workers,output,anchor:RecoveryAnchor,*,name,provisioning_stopped,reconciled=False):
@@ -70,6 +101,7 @@ def capture_delivery_state(registry,workers,output,anchor:RecoveryAnchor,*,name,
         _lock(stack,root,'shared-provisioning.lock')
         for sid in sorted(states):_lock(stack,states[sid],'worker.lock')
         with closing(sqlite3.connect(_file(root,'capsules.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
+            assert_admission_quiescent(db)
             rows=db.execute('SELECT session_id,telegram_mode,credential_mode,tg_chat_id FROM capsules').fetchall()
             if not rows or any(mode!='shared' or cred!='external' for _,mode,cred,_ in rows) or {r[0] for r in rows}!=set(states):raise PermissionError('Snapshot must cover every external capsule')
             for sid,_,_,forum in rows:
