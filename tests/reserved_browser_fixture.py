@@ -76,6 +76,8 @@ async def scenario(node,script,chrome,*,cancel):
                 window=WindowOwner(admission,verify_stopped=fence.verify)
                 window.reserve(key,actor=ACTOR,owner=owner,sid=sid,operator_approved=True)
                 assert window.valid()
+                assert admission.request_state(token,proof,BOT,include_window=True)=={
+                    'request_state':'WAITING','window_state':'RESERVED'}
                 lifecycle=WindowLifecycle(window,fence)
                 process=None;cancelled=False;retired=False
                 logfile=root/'synthetic-browser.log'
@@ -100,6 +102,7 @@ async def scenario(node,script,chrome,*,cancel):
                     def retire(_reservation):
                         nonlocal retired
                         assert window._record()['state']=='STOPPING'
+                        assert admission.request_state(token,proof,BOT,include_window=True)['window_state']=='STOPPING'
                         if process is None:return False
                         # Lock must remain held throughout independent readback.
                         try:lock=RuntimeLock(state/'worker.lock')
@@ -118,7 +121,8 @@ async def scenario(node,script,chrome,*,cancel):
                     assert retired and result['state']=='RETIRED'
                     assert result['reason']==('INVALID' if cancel else 'COMPLETED')
                     assert cancelled==cancel
-                    assert admission.request_state(token,proof,BOT)=='CANCELLED'
+                    assert admission.request_state(token,proof,BOT,include_window=True)=={
+                        'request_state':'CANCELLED','window_state':'RETIRED'}
                     assert window._record()['state']=='RETIRED'
                     assert not registry.get(sid)['desired_active']
                 print('RESERVED BROWSER LIFECYCLE PASS', 'cancel' if cancel else 'normal',flush=True)

@@ -98,13 +98,13 @@ class MiniAppAdmission:
                     'identity_verified':True,'browser_launch_authorized':False}
         except BaseException:self.db.execute('ROLLBACK');raise
 
-    def request_state(self,token,raw_init_data,bot_token,*,cancel=False):
+    def request_state(self,token,raw_init_data,bot_token,*,cancel=False,include_window=False):
         """Bound status/cancel, not an operator claim or a browser lease.
 
         Same signed proof and grant are required; no browser authority.
         A fresh invitation invalidates any older pending request.
         """
-        if type(cancel) is not bool or not isinstance(token,str) or not TOKEN.fullmatch(token):
+        if type(cancel) is not bool or type(include_window) is not bool or not isinstance(token,str) or not TOKEN.fullmatch(token):
             raise PermissionError('Invalid admission')
         identity=validate_init_data(raw_init_data,bot_token,now=self.clock())
         key=hashlib.sha256(token.encode()).hexdigest()
@@ -124,6 +124,18 @@ class MiniAppAdmission:
             if cancel and state=='WAITING':
                 self.db.execute("UPDATE miniapp_requests SET state='CANCELLED' WHERE grant_hash=?",(key,))
                 state='CANCELLED'
+            window_state='NONE'
+            if include_window and self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='miniapp_window_claims'").fetchone():
+                claim=self.db.execute(
+                    'SELECT actor,owner,sid,state FROM miniapp_window_claims WHERE grant_hash=?',(key,)).fetchone()
+                if claim is not None:
+                    if (claim['actor'],claim['owner'],claim['sid'])!=(row['actor'],row['owner'],row['sid']):
+                        raise PermissionError('Reservation identity mismatch')
+                    if claim['state'] not in ('RESERVED','STOPPING','RETIRED'):
+                        raise PermissionError('Invalid reservation state')
+                    window_state=claim['state']
             self.db.execute('COMMIT')
+            if include_window:
+                return {'request_state':state,'window_state':window_state}
             return state
         except BaseException:self.db.execute('ROLLBACK');raise

@@ -26,11 +26,12 @@
     let attempted = false;
     let busy = false;
     let waiting = false;
+    let checking = false;
     function controls() {
-        for (const button of [refresh,cancel]) {
-            button.hidden = !waiting;
-            button.disabled = !waiting || busy;
-        }
+        refresh.hidden = !checking;
+        refresh.disabled = !checking || busy;
+        cancel.hidden = !waiting;
+        cancel.disabled = !waiting || busy;
     }
     async function request(action) {
         if (busy) return;
@@ -45,21 +46,31 @@
             });
             const result = await response.json();
             if (!response.ok || result.status !== "identity_verified" ||
-                result.browser_launch_authorized !== false) {
-                waiting = false;
+                result.browser_launch_authorized !== false ||
+                !["NONE","RESERVED","STOPPING","RETIRED"].includes(result.window_state)) {
+                waiting = false; checking = false;
                 status.textContent = "Допуск не подтверждён. Открой новое приглашение в боте.";
             } else if (result.request_state === "CANCELLED") {
                 waiting = false;
-                status.textContent = "Заявка отменена. Вернись в меню бота.";
+                checking = result.window_state === "RESERVED" || result.window_state === "STOPPING";
+                status.textContent = checking
+                    ? "Заявка отменена. Закрытие окна ещё не подтверждено."
+                    : "Заявка отменена. Вернись в меню бота.";
             } else if (result.request_state === "WAITING" && action !== "cancel") {
-                waiting = true;
-                status.textContent = "Личность подтверждена. Заявка ожидает подключения. Окно входа MAX пока не подключено.";
+                waiting = true; checking = true;
+                const label = {
+                    NONE: "Заявка ожидает подключения.",
+                    RESERVED: "Окно зарезервировано. Запуск браузера ещё не подтверждён.",
+                    STOPPING: "Закрытие окна ещё не подтверждено.",
+                    RETIRED: "Резервирование завершено."
+                }[result.window_state];
+                status.textContent = "Личность подтверждена. " + label + " Окно входа MAX пока не подключено.";
             } else {
-                waiting = false;
+                waiting = false; checking = false;
                 status.textContent = "Допуск не подтверждён. Открой новое приглашение в боте.";
             }
         } catch {
-            waiting = false;
+            waiting = false; checking = false;
             status.textContent = "Проверка недоступна. Открой новое приглашение в боте.";
         } finally {
             busy = false; controls();
@@ -71,7 +82,7 @@
         await request("redeem");
     });
     refresh.addEventListener("click", async () => {
-        if (waiting && !busy) await request("status");
+        if (checking && !busy) await request("status");
     });
     cancel.addEventListener("click", async () => {
         if (waiting && !busy) await request("cancel");

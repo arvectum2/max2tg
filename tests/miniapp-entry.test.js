@@ -19,7 +19,7 @@ function screen({hash="#m2tg_grant="+ "a".repeat(43),proof="synthetic-proof",tel
         URLSearchParams,location:{hash},
         fetch:async (url,options)=>{
             requests.push({url,options});
-            return reply?await reply():{ok:true,json:async()=>({status:"identity_verified",request_state:"WAITING",browser_launch_authorized:false})};
+            return reply?await reply():{ok:true,json:async()=>({status:"identity_verified",request_state:"WAITING",window_state:"NONE",browser_launch_authorized:false})};
         }
     });
     return {elements,requests,get closed(){return closed},get ready(){return ready}};
@@ -59,7 +59,7 @@ test("unexpected browser permission is not success",async()=>{
 test("pending request can be checked and cancelled explicitly",async()=>{
     let i=0;
     const s=screen({reply:async()=>({ok:true,json:async()=>({
-        status:"identity_verified",request_state:++i===3?"CANCELLED":"WAITING",
+        status:"identity_verified",request_state:++i===3?"CANCELLED":"WAITING",window_state:"NONE",
         browser_launch_authorized:false
     })})});
     await s.elements.verify.events.click();
@@ -70,4 +70,29 @@ test("pending request can be checked and cancelled explicitly",async()=>{
     assert.deepEqual(s.requests.map(x=>x.url),["/miniapp/redeem","/miniapp/status","/miniapp/cancel"]);
     assert.equal(s.elements.cancel.disabled,true);
     assert.match(s.elements.status.textContent,/заявка отменена/i);
+});
+test("reservation is not reported as a live browser, cancellation is not retirement",async()=>{
+    let i=0;
+    const s=screen({reply:async()=>({ok:true,json:async()=>({
+        status:"identity_verified",request_state:++i>=2?"CANCELLED":"WAITING",
+        window_state:i>=3?"RETIRED":"RESERVED",browser_launch_authorized:false
+    })})});
+    await s.elements.verify.events.click();
+    assert.match(s.elements.status.textContent,/Запуск браузера ещё не подтверждён/);
+    await s.elements.cancel.events.click();
+    assert.match(s.elements.status.textContent,/Закрытие окна ещё не подтверждено/);
+    assert.equal(s.elements.refresh.disabled,false);
+    assert.equal(s.elements.cancel.disabled,true);
+    await s.elements.refresh.events.click();
+    assert.match(s.elements.status.textContent,/Вернись в меню бота/);
+    assert.equal(s.elements.refresh.disabled,true);
+});
+test("unexpected reservation state fails closed",async()=>{
+    const s=screen({reply:async()=>({ok:true,json:async()=>({
+        status:"identity_verified",request_state:"WAITING",window_state:"constructor",
+        browser_launch_authorized:false
+    })})});
+    await s.elements.verify.events.click();
+    assert.equal(s.elements.refresh.disabled,true);
+    assert.match(s.elements.status.textContent,/не подтверждён/);
 });

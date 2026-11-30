@@ -44,7 +44,7 @@ def test_redemption_only_signed_actor_and_no_authority(store):
             body=json.dumps({'grant':token,'initData':proof}).encode())
     assert post(signed(222))[0]==403
     assert post(signed(),origin='https://other.example.test')[0]==403
-    assert post(signed())==(200,{'status':'identity_verified','request_state':'WAITING','browser_launch_authorized':False})
+    assert post(signed())==(200,{'status':'identity_verified','request_state':'WAITING','window_state':'NONE','browser_launch_authorized':False})
     assert post(signed())[0]==403
     assert not r.get(users[0][2])['desired_active']
 
@@ -92,3 +92,41 @@ async def test_callback_issues_only_in_own_private_context(store):
     button=q.edit_message_text.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
     assert grant(button)
     assert r.db.execute('SELECT COUNT(*) FROM miniapp_grants').fetchone()[0]==1
+
+
+def test_window_status_bound_to_exact_request_and_no_browser_authority(store):
+    import hashlib
+    from app.miniapp_window_owner import WindowOwner
+    r,p,a,users=store;entry=MiniAppEntry(a,origin=ORIGIN)
+    token=grant(entry.button(111))
+    def post(token,proof,action):
+        return redeem_request(entry,BOT,origin=ORIGIN,content_type='application/json',
+            body=json.dumps({'grant':token,'initData':proof}).encode(),action=action)
+    assert post(token,signed(),'redeem')[1]['window_state']=='NONE'
+    w=WindowOwner(a,verify_stopped=lambda _:True)
+    actor,owner,sid=users[0]
+    w.reserve(hashlib.sha256(token.encode()).hexdigest(),actor=actor,owner=owner,sid=sid,operator_approved=True)
+    assert post(token,signed(222),'status')[0]==403
+    assert post(token,signed(query_id='other'),'status')[0]==403
+    assert post(token,signed(),'status')==(200,{'status':'identity_verified','request_state':'WAITING','window_state':'RESERVED','browser_launch_authorized':False})
+    second=grant(entry.button(222))
+    assert post(second,signed(222),'redeem')[1]['window_state']=='NONE'
+    assert post(second,signed(222),'status')[1]['window_state']=='NONE'
+    assert post(token,signed(),'cancel')[1]['window_state']=='RESERVED'
+    assert post(token,signed(),'status')[1]['request_state']=='CANCELLED'
+    w.retire(retire_and_verify=lambda _:True)
+    assert post(token,signed(),'status')[1]['window_state']=='RETIRED'
+
+
+def test_corrupt_window_binding_is_denied(store):
+    import hashlib
+    from app.miniapp_window_owner import WindowOwner
+    r,p,a,users=store;entry=MiniAppEntry(a,origin=ORIGIN);token=grant(entry.button(111))
+    a.redeem(token,signed(),BOT)
+    w=WindowOwner(a,verify_stopped=lambda _:True)
+    actor,owner,sid=users[0]
+    w.reserve(hashlib.sha256(token.encode()).hexdigest(),actor=actor,owner=owner,sid=sid,operator_approved=True)
+    r.db.execute("UPDATE miniapp_window_claims SET actor='222'")
+    code,body=redeem_request(entry,BOT,origin=ORIGIN,content_type='application/json',
+        body=json.dumps({'grant':token,'initData':signed()}).encode(),action='status')
+    assert code==403 and 'window_state' not in body

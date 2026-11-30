@@ -70,11 +70,13 @@ def redeem_request(entry,bot_token,*,origin,content_type,body,action="redeem"):
             result=entry.admission.redeem(data['grant'],data['initData'],bot_token)
             if result['identity_verified'] is not True or result['browser_launch_authorized'] is not False:
                 raise PermissionError()
-            state='WAITING'
+            state='WAITING';window_state='NONE'
         else:
-            state=entry.admission.request_state(data['grant'],data['initData'],bot_token,cancel=action=='cancel')
+            detail=entry.admission.request_state(data['grant'],data['initData'],bot_token,
+                cancel=action=='cancel',include_window=True)
+            state=detail['request_state'];window_state=detail['window_state']
     except (PermissionError,KeyError,ValueError,TypeError,UnicodeError,RecursionError):
         return 403,denied
     except sqlite3.Error:
         return 503,{'status':'unavailable','browser_launch_authorized':False}
-    return 200,{'status':'identity_verified','request_state':state,'browser_launch_authorized':False}
+    return 200,{'status':'identity_verified','request_state':state,'window_state':window_state,'browser_launch_authorized':False}

@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'app/miniapp_window_owner.py'
+      - 'app/miniapp_admission.py'
+      - 'app/miniapp_entry.py'
+      - 'app/miniapp_ui/entry.js'
       - 'app/miniapp_worker_fence.py'
       - 'app/miniapp_window_lifecycle.py'
       - 'tests/reserved_browser_fixture.py'
