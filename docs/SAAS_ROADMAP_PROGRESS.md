@@ -220,3 +220,9 @@ Evidence: docs/SAAS_RESERVED_BROWSER_LIFECYCLE_20261129.md.
 - [ ] Full CI #108/#109; independent deadline and authenticated production browser transport, real MAX/Telegram acceptance.
 
 Evidence: docs/SAAS_BROWSER_CRASH_CONTAINMENT_20261129.md.
+
+- [x] #108–109 14/14 hosted checks PASS, main 666bbbb exact trees.
+- [x] Synthetic absolute browser deadline PASS a5a4707 (46292014081): stalled controller, 0.063 s expiry-to-init-exit, 33 observed descendants exited, RESERVED activation BLOCKED; 1355 pytest, 42 focused, Node 7/7.
+- [ ] Authenticated production display transport, actual isolated launch and MAX/Telegram acceptance; full exact CI #110 pending.
+
+Evidence: docs/SAAS_BROWSER_HARD_DEADLINE_20261129.md.
