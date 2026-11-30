@@ -239,3 +239,9 @@ Evidence: docs/SAAS_AUTHENTICATED_WINDOW_STATUS_20261130.md.
 - [ ] Day active 98384/98384 observed effects, final=false.
 
 Evidence: docs/SAAS_BOUND_SYNTHETIC_PREVIEW_20261130.md.
+
+- [x] Private identity-only client pilot prepared; 40 focused including real loopback HTTP, no MAX input/worker, one exact test bot/participant.
+- [ ] HOLD actual client: dedicated consenting test bot/participant + private token + approved HTTPS proxy + exact CI + explicit go.
+- [ ] Day active 98864/98864 sampled, final=false.
+
+Evidence: docs/SAAS_PRIVATE_WEBVIEW_PILOT_20261130.md.

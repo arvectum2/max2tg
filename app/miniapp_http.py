@@ -22,9 +22,14 @@ HEADERS=[
 STATUS={200:'200 OK',400:'400 Bad Request',403:'403 Forbidden',404:'404 Not Found',503:'503 Service Unavailable'}
 
 
-def build_miniapp_http(entry,bot_token):
+def build_miniapp_http(entry,bot_token,*,identity_only_pilot=False):
     if not isinstance(bot_token,str) or not bot_token:raise ValueError('Bot identity required')
     assets={path:(content_type,(ASSETS/name).read_bytes()) for path,(name,content_type) in ROUTES.items()}
+    if type(identity_only_pilot) is not bool:raise ValueError('Invalid pilot flag')
+    if identity_only_pilot:
+        content_type,html=assets['/miniapp/']
+        html=html.replace(b'<h1>', '<p role="note">Проверка Mini App. Вход в MAX не выполняется.</p><h1>'.encode(),1)
+        assets['/miniapp/']=(content_type,html)
 
     def application(env,start_response):
         def send(code,body,content_type='application/json'):
