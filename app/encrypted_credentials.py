@@ -23,9 +23,36 @@ def load_encrypted_worker(folder,sid,key_path):
     except (TypeError,ValueError,UnicodeError):raise ValueError('Invalid encrypted worker secret') from None
 
 
-def rotate_encrypted_worker(folder,sid,old,new):
-    load_encrypted_worker(folder,sid,old)
-    return rotate_envelope(_worker_path(folder),old,new,'max:'+sid,'credentials')
+def rotate_encrypted_worker(folder,sid,old,new,*,state=None):
+    """Trusted offline unbound worker only; bound pairs need atomic migration.
+
+    Use the same worker lock as initial binding and credential replacement.
+    Never rotate just one of the two records for a bound account.
+    """
+    from app.recovery_manifest import _private_dir,_file
+    from app.runtime_lock import RuntimeLock
+    from app.capsule_registry import CapsuleRegistry
+    from app.coordinated_backup import _disjoint
+    from app.worker_provision import _read
+    CapsuleRegistry._check_id(sid)
+    if state is None:raise PermissionError('Explicit stopped worker state required')
+    state=_private_dir(state);folder=_private_dir(folder)
+    old_root=_private_dir(Path(old).parent);new_root=_private_dir(Path(new).parent)
+    _disjoint([state,folder,old_root])
+    _disjoint([state,folder,new_root])
+    lock=RuntimeLock(_file(state,'worker.lock'))
+    try:
+        acl=json.loads(_read(state/'worker-acl.json',4096))
+        if (type(acl) is not dict or set(acl)!={'sid','actor','forum'} or acl['sid']!=sid
+                or type(acl['actor']) is not int or not 0<acl['actor']<2**63
+                or type(acl['forum']) is not int or not -(2**63)<=acl['forum']<0):
+            raise PermissionError('Worker ACL identity mismatch')
+        pin=folder/'account.enc'
+        if pin.exists() or pin.is_symlink():
+            raise PermissionError('Bound account requires coordinated key migration')
+        load_encrypted_worker(folder,sid,old)
+        return rotate_envelope(_worker_path(folder),old,new,'max:'+sid,'credentials')
+    finally:lock.close()
 
 
 def _token(bot_id,token):

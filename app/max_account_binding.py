@@ -36,7 +36,10 @@ async def bind_initial(state,secret,sid,key_path,*,probe):
     lock=RuntimeLock(state/'worker.lock')
     try:
         if set(p.name for p in state.iterdir())-{'worker.lock','key','worker-acl.json','test-ca.pem'}:raise PermissionError('Existing worker history requires separate verified migration')
+        path=_path(_worker_path(secret));original=_read(path,65536)
         values=load_encrypted_worker(secret,sid,key_path);viewer=await _prove(probe,values)
+        if _read(path,65536)!=original or load_encrypted_worker(secret,sid,key_path)!=values:
+            raise PermissionError('Credential evidence changed during verification')
         current=bound_viewer(secret,sid,key_path)
         if current is None:install_envelope(secret/'account.enc',json.dumps(viewer).encode(),key_path,'max:'+sid,'account-binding')
         elif current!=viewer:raise PermissionError('MAX account identity mismatch')

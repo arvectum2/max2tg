@@ -32,10 +32,24 @@ async def test_worker_scoped_ciphertext_and_rotation(tmp_path):
     p.write_bytes(original[:-1]+bytes([original[-1]^1]))
     with pytest.raises(ValueError,match='authentication'):load_encrypted_worker(secrets,SID,old)
     p.write_bytes(original)
+    from app.runtime_lock import RuntimeLock
+    with pytest.raises(PermissionError,match='Explicit stopped worker'):
+        rotate_encrypted_worker(secrets,SID,old,new)
+    held=RuntimeLock(state/'worker.lock')
+    try:
+        with pytest.raises(BlockingIOError):rotate_encrypted_worker(secrets,SID,old,new,state=state)
+    finally:held.close()
+    acl=state/'worker-acl.json';original_acl=acl.read_bytes()
+    acl.write_text('{"sid":"bbbbbbbbbbbbbbbbbbbbbbbb","actor":101,"forum":-10001}')
+    try:
+        with pytest.raises(PermissionError,match='ACL identity'):
+            rotate_encrypted_worker(secrets,SID,old,new,state=state)
+    finally:acl.write_bytes(original_acl)
+    assert p.read_bytes()==original
     with patch('app.encrypted_storage._write',side_effect=OSError('synthetic interruption')):
-        with pytest.raises(OSError):rotate_encrypted_worker(secrets,SID,old,new)
+        with pytest.raises(OSError):rotate_encrypted_worker(secrets,SID,old,new,state=state)
     assert p.read_bytes()==original and load_encrypted_worker(secrets,SID,old)==VALUES
-    assert rotate_encrypted_worker(secrets,SID,old,new)==load_key(new,'max:'+SID).kid
+    assert rotate_encrypted_worker(secrets,SID,old,new,state=state)==load_key(new,'max:'+SID).kid
     assert p.read_bytes()!=original and old.exists() and new.exists()
     with pytest.raises(ValueError):load_encrypted_worker(secrets,SID,old)
     assert load_encrypted_worker(secrets,SID,new)==VALUES
