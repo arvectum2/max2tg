@@ -4,9 +4,12 @@ No automatic provisioning or recovery. The caller must retain
 this directory outside registry/restore volumes and exclude unguarded writers.
 """
 from contextlib import contextmanager
+from collections import deque
+from threading import Condition
 import hashlib
 import json
 import os
+import errno
 import re
 import secrets
 import time
@@ -20,6 +23,34 @@ from app.runtime_lock import RuntimeLock
 
 
 GUARD_WAIT_SECONDS=.25
+_LOCAL_WAITERS={}
+_LOCAL_CONDITION=Condition()
+
+
+@contextmanager
+def _local_turn(path,deadline):
+    """FIFO among waiting threads for this path; flock remains authority.
+    A single acquisition budget includes both queues. Never retry effects.
+    """
+    ticket=object()
+    with _LOCAL_CONDITION:
+        queue=_LOCAL_WAITERS.setdefault(path,deque())
+        queue.append(ticket)
+    try:
+        with _LOCAL_CONDITION:
+            while True:
+                remaining=deadline-time.monotonic()
+                if remaining<=0:
+                    raise BlockingIOError(errno.EWOULDBLOCK,'Admission guard busy')
+                if queue[0] is ticket:break
+                _LOCAL_CONDITION.wait(remaining)
+        yield
+    finally:
+        with _LOCAL_CONDITION:
+            queue.remove(ticket)
+            if not queue:del _LOCAL_WAITERS[path]
+            _LOCAL_CONDITION.notify_all()
+
 
 
 class AdmissionGuard:
@@ -34,21 +65,31 @@ class AdmissionGuard:
 
     @contextmanager
     def locked(self,*,wait=False):
-        # Retry only lock acquisition, before any clock sample or authority
-        # mutation. Offline control paths and window checks stay fail-fast.
-        deadline=time.monotonic()+GUARD_WAIT_SECONDS if wait else None
-        while True:
+        # Offline and window checks remain fail-fast. Ordinary admissions
+        # queue within this process, then compete for the authoritative flock.
+        path=self.root/'admission-guard.lock'
+        if not wait:
+            lock=RuntimeLock(path)
+            try:yield
+            finally:lock.close()
+            return
+        deadline=time.monotonic()+GUARD_WAIT_SECONDS
+        with _local_turn(path,deadline):
+            while True:
+                if time.monotonic()>=deadline:
+                    raise BlockingIOError(errno.EWOULDBLOCK,'Admission guard busy')
+                try:
+                    lock=RuntimeLock(path)
+                    break
+                except BlockingIOError:
+                    remaining=deadline-time.monotonic()
+                    if remaining<=0:raise
+                    time.sleep(min(remaining,random.uniform(.001,.004)))
             try:
-                lock=RuntimeLock(self.root/'admission-guard.lock')
-                break
-            except BlockingIOError:
-                if deadline is None:raise
-                remaining=deadline-time.monotonic()
-                if remaining<=0:raise
-                time.sleep(min(remaining,random.uniform(.001,.004)))
-                if time.monotonic()>=deadline:raise
-        try:yield
-        finally:lock.close()
+                if time.monotonic()>=deadline:
+                    raise BlockingIOError(errno.EWOULDBLOCK,'Admission guard busy')
+                yield
+            finally:lock.close()
 
     def _load(self):
         try:

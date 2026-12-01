@@ -1,5 +1,6 @@
 """Bounded admission lock acquisition; never retry an authority mutation."""
 import json
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,7 +17,14 @@ from tests.test_miniapp_window_owner import pending,reserve
 pytest_plugins=('tests.test_miniapp_admission_guard',)
 
 
-def test_four_clients_bounded_contention(tmp_path):
+@pytest.mark.parametrize('sync_delay',[0,.001])
+def test_four_clients_bounded_contention(tmp_path,monkeypatch,sync_delay):
+    if sync_delay:
+        original=os.fsync
+        def delayed(fd):
+            time.sleep(sync_delay)
+            return original(fd)
+        monkeypatch.setattr(os,'fsync',delayed)
     r=CapsuleRegistry(tmp_path/'registry');p=TelegramControlPlane(r)
     users=[]
     for actor in (101,102,103,104):
@@ -81,3 +89,38 @@ def test_window_check_remains_fail_fast(guarded):
         assert time.monotonic()-started<.15
     assert not w.valid()
     assert w.retire(retire_and_verify=lambda _:True)['state']=='RETIRED'
+
+
+def test_local_fifo_timeout_cleanup_and_fail_fast(guarded,monkeypatch):
+    from app import miniapp_admission_guard as module
+    r,p,users,g,a=guarded
+    path=g.root/'admission-guard.lock'
+    order=[]
+    # Hold a waiting-path turn so all queued clients contend on the same
+    # process FIFO; their actual authority still depends on the file lock.
+    def enter(i):
+        with g.locked(wait=True):order.append(i)
+    monkeypatch.setattr(module,"GUARD_WAIT_SECONDS",2)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        with g.locked(wait=True):
+            futures=[]
+            for i in range(3):
+                futures.append(pool.submit(enter,i))
+                deadline=time.monotonic()+.5
+                while True:
+                    with module._LOCAL_CONDITION:
+                        if len(module._LOCAL_WAITERS[path])==i+2:break
+                    assert time.monotonic()<deadline
+                    time.sleep(.001)
+            with pytest.raises(BlockingIOError):
+                with g.locked():pass
+        for f in futures:f.result(timeout=2)
+    assert order==[0,1,2]
+    with module._LOCAL_CONDITION:assert path not in module._LOCAL_WAITERS
+    monkeypatch.setattr(module,"GUARD_WAIT_SECONDS",.25)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with g.locked(wait=True):
+            future=pool.submit(enter,3)
+            with pytest.raises(BlockingIOError):future.result(timeout=2)
+    with module._LOCAL_CONDITION:assert path not in module._LOCAL_WAITERS
+    with g.locked(wait=True):pass
