@@ -5,17 +5,12 @@ must own stopped-cohort locks and exclude all other registry writers.
 """
 import sqlite3
 
-ADMISSION_TABLES=frozenset(('miniapp_grants','miniapp_requests','miniapp_used_proofs'))
-WINDOW_TABLE='miniapp_window_claims'
+from app.miniapp_admission import WINDOW_TABLE,verify_current_schema
 
 
 def _schema(db):
-    rows=db.execute("SELECT name,type FROM sqlite_master WHERE name GLOB 'miniapp_*' AND type IN ('table','view')").fetchall()
-    if any(row[1]!='table' for row in rows):raise PermissionError('Unrecognized Mini App recovery schema')
-    names={row[0] for row in rows}
-    if names and (not ADMISSION_TABLES<=names or not names<=ADMISSION_TABLES|{WINDOW_TABLE}):
-        raise PermissionError('Unrecognized Mini App recovery schema')
-    return names
+    if not verify_current_schema(db,allow_empty=True,integrity=True):return set()
+    return {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE name GLOB 'miniapp_*' AND type='table'")}
 
 
 def _windows_retired(db,names):

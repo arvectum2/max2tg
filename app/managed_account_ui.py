@@ -93,6 +93,8 @@ class ManagedAccountUI:
         if action.page=='connect' and self.miniapp is not None:
             try:button=self.miniapp.button(actor)
             except (PermissionError,ValueError,KeyError):pass
+            except (sqlite3.Error,OSError):
+                text="Подключение временно недоступно. Повтори позже."
             else:
                 text='Подключение MAX\n\nВстроенное окно проверит принадлежность аккаунта. Вход MAX пока недоступен.'
                 markup=InlineKeyboardMarkup([[button],*markup.inline_keyboard])

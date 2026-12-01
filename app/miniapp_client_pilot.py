@@ -19,6 +19,8 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from telegram import Bot, InlineKeyboardMarkup
 from app.capsule_registry import CapsuleRegistry
 from app.miniapp_admission import MiniAppAdmission
+from app.miniapp_admission_guard import AdmissionGuard,GuardedMiniAppAdmission
+from app.miniapp_window_owner import WindowOwner
 from app.miniapp_entry import MiniAppEntry, validate_origin
 from app.miniapp_http import build_miniapp_http
 from app.telegram_control_plane import TelegramControlPlane
@@ -49,7 +51,7 @@ class QuietErrors:
 
 
 class Pilot:
-    def __init__(self,registry,*,actor,bot_id,origin,token):
+    def __init__(self,registry,*,actor,bot_id,origin,token,guard):
         if any(type(n) is not int or not 0<n<2**63 for n in (actor,bot_id)) or actor==bot_id:
             raise ValueError('Dedicated participant and bot required')
         if not isinstance(token,str) or not token.startswith(str(bot_id)+':'):
@@ -62,7 +64,7 @@ class Pilot:
         owner=registry.create_account()
         self.plane.claim_owner(actor,self.plane.generate_claim(owner))
         registry.create_capsule(owner)
-        self.admission=MiniAppAdmission(self.plane)
+        self.admission=GuardedMiniAppAdmission(self.plane,guard)
         self.entry=MiniAppEntry(self.admission,origin=origin)
         self.app=build_miniapp_http(self.entry,token,identity_only_pilot=True)
         self.sent=False;self.deadline=None;self.requests=0
@@ -107,7 +109,14 @@ class Pilot:
 def isolated_pilot(**kw):
     with tempfile.TemporaryDirectory(prefix='m2tg-client-pilot-') as folder:
         registry=CapsuleRegistry(Path(folder)/'registry')
-        try:yield Pilot(registry,**kw)
+        try:
+            plane=TelegramControlPlane(registry)
+            admission=MiniAppAdmission(plane)
+            WindowOwner(admission,verify_stopped=lambda _:False)
+            guard_root=Path(folder)/'admission-guard';guard_root.mkdir(mode=0o700)
+            guard=AdmissionGuard(guard_root,registry.root)
+            guard.provision(registry.db,operator_approved=True,writers_stopped=True)
+            yield Pilot(registry,guard=guard,**kw)
         finally:registry.close()
 
 

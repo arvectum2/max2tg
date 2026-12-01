@@ -151,10 +151,53 @@ def test_pending_request_survives_restart_and_checks_current_eligibility(store):
 def test_request_insert_failure_rolls_back_redemption(store):
     import sqlite3
     r,p,a,users=store;token=a.issue(*users[0])
-    r.db.execute("CREATE TRIGGER fail_request BEFORE INSERT ON miniapp_requests BEGIN SELECT RAISE(ABORT,'synthetic'); END")
-    with pytest.raises(sqlite3.IntegrityError):a.redeem(token,signed(),BOT)
+    # Fault after authority mutations without altering the verified DDL.
+    def deny(action,arg1,arg2,db,source):
+        return sqlite3.SQLITE_DENY if action==sqlite3.SQLITE_INSERT and arg1=='miniapp_requests' else sqlite3.SQLITE_OK
+    r.db.set_authorizer(deny)
+    try:
+        with pytest.raises(sqlite3.DatabaseError):a.redeem(token,signed(),BOT)
+    finally:r.db.set_authorizer(None)
     assert r.db.execute('SELECT consumed FROM miniapp_grants').fetchone()[0] is None
     assert r.db.execute('SELECT COUNT(*) FROM miniapp_used_proofs').fetchone()[0]==0
-    r.db.execute('DROP TRIGGER fail_request')
     a.redeem(token,signed(),BOT)
     assert a.request_state(token,signed(),BOT)=='WAITING'
+
+
+def test_clock_rollback_cannot_reuse_pruned_proof(store):
+    r,p,a,users=store
+    first=a.issue(*users[0]);a.redeem(first,signed(),BOT)
+    a.clock=lambda:NOW+121
+    second=a.issue(*users[0]);a.redeem(second,signed(stamp=NOW+121,query_id='advance'),BOT)
+    assert r.db.execute('SELECT COUNT(*) FROM miniapp_used_proofs WHERE expires=?',(NOW+120,)).fetchone()[0]==0
+    reg=CapsuleRegistry(r.root)
+    try:
+        other=MiniAppAdmission(TelegramControlPlane(reg),clock=lambda:NOW+1)
+        with pytest.raises(PermissionError):other.issue(*users[0])
+    finally:reg.close()
+
+
+def test_clock_rollback_cannot_revive_denied_expired_grant(store):
+    r,p,a,users=store
+    token=a.issue(*users[0])
+    a.clock=lambda:NOW+121
+    with pytest.raises(PermissionError):a.redeem(token,signed(stamp=NOW+121),BOT)
+    a.clock=lambda:NOW+1
+    with pytest.raises(PermissionError):a.redeem(token,signed(),BOT)
+    assert r.db.execute('SELECT consumed FROM miniapp_grants').fetchone()[0] is None
+
+
+def test_clock_rollback_cannot_revive_denied_expired_status(store):
+    r,p,a,users=store
+    token=a.issue(*users[0]);a.redeem(token,signed(),BOT)
+    a.clock=lambda:NOW+121
+    with pytest.raises(PermissionError):a.request_state(token,signed(stamp=NOW+121),BOT)
+    a.clock=lambda:NOW+1
+    with pytest.raises(PermissionError):a.request_state(token,signed(),BOT)
+
+
+@pytest.mark.parametrize('value',[float('nan'),float('inf'),float('-inf'),-1,True,'1800000000'])
+def test_clock_invalid_fails_closed(store,value):
+    r,p,a,users=store;a.clock=lambda:value
+    with pytest.raises(PermissionError):a.issue(*users[0])
+    assert r.db.execute('SELECT COUNT(*) FROM miniapp_grants').fetchone()[0]==0
