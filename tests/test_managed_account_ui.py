@@ -4,6 +4,9 @@ from unittest.mock import AsyncMock
 import pytest
 from telegram.error import TimedOut,RetryAfter
 from app.capsule_registry import CapsuleRegistry
+from app.miniapp_admission import MiniAppAdmission
+from app.miniapp_admission_guard import AdmissionGuard
+from app.miniapp_window_owner import WindowOwner
 from app.shared_onboarding import SharedOnboarding
 from app.shared_gateway_runtime import SharedGatewayRuntime
 from app.managed_account_ui import classify
@@ -48,13 +51,18 @@ def runtime(tmp_path):
     raw.send_message=AsyncMock(return_value=NS(message_id=101))
     raw.answer_callback_query=AsyncMock(return_value=True)
     raw.edit_message_text=AsyncMock(return_value=True)
-    yield r,o,sid,raw
+    admission=MiniAppAdmission(o.plane)
+    WindowOwner(admission,verify_stopped=lambda _:False)
+    root=tmp_path/'retained-guard';root.mkdir(mode=0o700)
+    guard=AdmissionGuard(root,r.root)
+    guard.provision(r.db,operator_approved=True,writers_stopped=True)
+    yield r,o,sid,raw,guard
     r.close()
 
 
 async def test_real_poller_menu_and_webapp_use_same_budget_after_checkpoint(runtime):
-    r,o,sid,raw=runtime
-    g=SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True,account_ui_origin=ORIGIN)
+    r,o,sid,raw,guard=runtime
+    g=SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True,account_ui_origin=ORIGIN,admission_guard=guard)
     try:
         await g.start()
         calls=[]
@@ -81,9 +89,9 @@ async def test_real_poller_menu_and_webapp_use_same_budget_after_checkpoint(runt
 
 
 async def test_ambiguous_send_not_retried_and_claim_not_stored(runtime):
-    r,o,sid,raw=runtime
+    r,o,sid,raw,guard=runtime
     owner=r.create_account();token=o.plane.generate_claim(owner)
-    g=SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True,account_ui_origin=ORIGIN)
+    g=SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True,account_ui_origin=ORIGIN,admission_guard=guard)
     try:
         await g.start();raw.send_message.side_effect=TimedOut()
         raw.get_updates.return_value=[private(1,'/start '+token,actor=202)]
@@ -98,8 +106,8 @@ async def test_ambiguous_send_not_retried_and_claim_not_stored(runtime):
 
 
 async def test_menu_budget_retryafter_and_batch_bound(runtime):
-    r,o,sid,raw=runtime
-    g=SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True,account_ui_origin=ORIGIN)
+    r,o,sid,raw,guard=runtime
+    g=SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True,account_ui_origin=ORIGIN,admission_guard=guard)
     try:
         await g.start();raw.get_updates.return_value=[private(i) for i in range(1,9)]
         assert await g.poll_once()==0
@@ -114,7 +122,7 @@ async def test_menu_budget_retryafter_and_batch_bound(runtime):
 
 
 async def test_disabled_by_default_and_group_ingress_unchanged(runtime):
-    r,o,sid,raw=runtime
+    r,o,sid,raw,guard=runtime
     with pytest.raises(ValueError):SharedGatewayRuntime(r,raw,account_ui_origin=ORIGIN)
     g=SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True)
     try:
@@ -127,7 +135,7 @@ async def test_disabled_by_default_and_group_ingress_unchanged(runtime):
     import tempfile
     from pathlib import Path
     with tempfile.TemporaryDirectory(prefix='m2ui-',dir='/tmp') as channel:
-        g=SharedGatewayRuntime(r,raw,channels={sid:Path(channel)},external_only=True,managed=True,account_ui_origin=ORIGIN)
+        g=SharedGatewayRuntime(r,raw,channels={sid:Path(channel)},external_only=True,managed=True,account_ui_origin=ORIGIN,admission_guard=guard)
         try:
             await g.start();raw.get_updates.return_value=[private(3),_telegram_update(4,ACTOR,FORUM,77,'ordinary')]
             assert await g.poll_once()==1 and g._offset()==5
@@ -138,8 +146,8 @@ async def test_disabled_by_default_and_group_ingress_unchanged(runtime):
 
 async def test_timeout_does_not_retry_and_preserves_offset(runtime,monkeypatch):
     import asyncio
-    r,o,sid,raw=runtime
-    g=SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True,account_ui_origin=ORIGIN)
+    r,o,sid,raw,guard=runtime
+    g=SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True,account_ui_origin=ORIGIN,admission_guard=guard)
     try:
         await g.start()
         monkeypatch.setattr('app.managed_account_ui.BATCH_SECONDS',.15)
@@ -152,3 +160,15 @@ async def test_timeout_does_not_retry_and_preserves_offset(runtime,monkeypatch):
         raw.get_updates.return_value=[]
         assert await g.poll_once()==0 and raw.send_message.await_count==1
     finally:await g.close()
+
+
+async def test_account_ui_requires_retained_guard(runtime):
+    r,o,sid,raw,guard=runtime
+    with pytest.raises(PermissionError,match='explicit retained'):
+        SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True,account_ui_origin=ORIGIN)
+    guard.path.unlink()
+    with pytest.raises(PermissionError,match='guard unavailable'):
+        SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True,account_ui_origin=ORIGIN,admission_guard=guard)
+    # Failed admission start released gateway lock; ordinary non-auth route can run.
+    g=SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True)
+    await g.close()

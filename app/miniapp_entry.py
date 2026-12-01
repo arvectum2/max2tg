@@ -77,6 +77,6 @@ def redeem_request(entry,bot_token,*,origin,content_type,body,action="redeem"):
             state=detail['request_state'];window_state=detail['window_state']
     except (PermissionError,KeyError,ValueError,TypeError,UnicodeError,RecursionError):
         return 403,denied
-    except sqlite3.Error:
+    except (sqlite3.Error,OSError):
         return 503,{'status':'unavailable','browser_launch_authorized':False}
     return 200,{'status':'identity_verified','request_state':state,'window_state':window_state,'browser_launch_authorized':False}
