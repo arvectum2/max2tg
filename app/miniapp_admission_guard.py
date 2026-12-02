@@ -64,7 +64,7 @@ class AdmissionGuard:
         self.intent=self.root/'admission-guard.intent'
 
     @contextmanager
-    def locked(self,*,wait=False):
+    def locked(self,*,wait=False,deadline=None):
         # Offline and window checks remain fail-fast. Ordinary admissions
         # queue within this process, then compete for the authoritative flock.
         path=self.root/'admission-guard.lock'
@@ -73,7 +73,8 @@ class AdmissionGuard:
             try:yield
             finally:lock.close()
             return
-        deadline=time.monotonic()+GUARD_WAIT_SECONDS
+        ceiling=time.monotonic()+GUARD_WAIT_SECONDS
+        deadline=ceiling if deadline is None else min(deadline,ceiling)
         with _local_turn(path,deadline):
             while True:
                 if time.monotonic()>=deadline:
@@ -120,6 +121,20 @@ class AdmissionGuard:
         if self._has_intent():
             raise PermissionError('Unsettled admission guard publication')
         _publish(self.intent,{'version':1,'pending':True})
+
+    def _begin_operation(self,record):
+        """Publish both pre-effect barriers with one directory sync.
+
+        The intent is a presence-only marker (its contents confer no
+        authority). Create exclusively and sync the file before replacing
+        the dirty record. The latter's directory sync persists both names.
+        No clock read or SQL effect may occur until that sync succeeds.
+        A partial failure leaves the marker and/or dirty state blocking.
+        """
+        fd=os.open(self.intent,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+        _publish(self.path,{**record,'dirty':True})
 
     def _publish_clean(self,record):
         """A clean record is not sufficient while durable intent exists.
@@ -231,13 +246,13 @@ class AdmissionGuard:
             assert_admission_quiescent(db)
 
     @contextmanager
-    def operation(self,db,*,wait=True):
+    def operation(self,db,*,wait=True,deadline=None,admit=None):
         """Durable write-ahead quarantine, held across the SQLite transaction."""
-        with self.locked(wait=wait):
+        with self.locked(wait=wait,deadline=deadline):
             record=self._check(db)
+            if admit is not None:admit()
             # If this fsync/replace fails, do not sample time or execute SQL.
-            _publish(self.path,{**record,'dirty':True})
-            self._begin_intent()
+            self._begin_operation(record)
             highest=record['observed']
             def observe(value):
                 nonlocal highest
@@ -293,7 +308,24 @@ class GuardedMiniAppAdmission(MiniAppAdmission):
         if type(guard) is not AdmissionGuard:
             raise PermissionError('Explicit admission guard required')
         self.plane=plane;self.db=plane.db;self.clock=clock;self.guard=guard
-        with guard.locked():guard._check(self.db)
+        with guard.locked():
+            guard._check(self.db)
+            st=_file(guard.registry,'capsules.sqlite3').stat()
+            self._round_identity=(st.st_dev,st.st_ino)
+
+    def issue(self,actor,owner,sid):
+        self.plane.capsules._check_id(owner);self.plane.capsules._check_id(sid)
+        from app.miniapp_issue_round import issue_round
+        def call(record):
+            original=self.clock
+            def clock():
+                value=original();record(value);return value
+            self.clock=clock
+            try:
+                with super(GuardedMiniAppAdmission,self)._transaction() as observe:
+                    return self._issue_inside(actor,owner,sid,observe)
+            finally:self.clock=original
+        return issue_round(self,(owner,sid),call,GUARD_WAIT_SECONDS)
 
     def _uses_guard(self):
         return True
