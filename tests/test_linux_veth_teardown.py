@@ -13,7 +13,8 @@ async def test_echo_teardown_with_open_peer(tmp_path,mode):
     if mode!='idle_plain':
         cert=tmp_path/'cert.pem';key=tmp_path/'key.pem'
         subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes',
-                        '-days','1','-subj','/CN=localhost','-keyout',str(key),
+                        '-days','1','-subj','/CN=localhost',
+                        '-addext','subjectAltName=DNS:localhost','-keyout',str(key),
                         '-out',str(cert)],check=True,capture_output=True,timeout=10)
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(cert,key)
