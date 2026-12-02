@@ -176,18 +176,21 @@ class MiniAppAdmission:
     def issue(self,actor,owner,sid):
         self.plane.capsules._check_id(owner);self.plane.capsules._check_id(sid)
         with self._transaction() as observe:
-            now=observe()
-            self._eligible(actor,owner,sid)
-            token=secrets.token_urlsafe(32)
-            self.db.execute('DELETE FROM miniapp_requests WHERE grant_hash IN (SELECT token_hash FROM miniapp_grants WHERE expires<=?)',(now,))
-            self.db.execute('DELETE FROM miniapp_grants WHERE expires<=?',(now,))
-            self.db.execute("UPDATE miniapp_requests SET state='CANCELLED' WHERE state='WAITING' AND grant_hash IN (SELECT token_hash FROM miniapp_grants WHERE owner=? AND sid=?)",(owner,sid))
-            # A new invitation invalidates all previous unredeemed ones
-            # for this exact owned session, never another tenant.
-            self.db.execute('DELETE FROM miniapp_grants WHERE owner=? AND sid=? AND consumed IS NULL',(owner,sid))
-            self.db.execute('INSERT INTO miniapp_grants VALUES(?,?,?,?,?,NULL)',
-                (hashlib.sha256(token.encode()).hexdigest(),str(actor),owner,sid,now+TTL))
-            return token
+            return self._issue_inside(actor,owner,sid,observe)
+
+    def _issue_inside(self,actor,owner,sid,observe):
+        now=observe()
+        self._eligible(actor,owner,sid)
+        token=secrets.token_urlsafe(32)
+        self.db.execute('DELETE FROM miniapp_requests WHERE grant_hash IN (SELECT token_hash FROM miniapp_grants WHERE expires<=?)',(now,))
+        self.db.execute('DELETE FROM miniapp_grants WHERE expires<=?',(now,))
+        self.db.execute("UPDATE miniapp_requests SET state='CANCELLED' WHERE state='WAITING' AND grant_hash IN (SELECT token_hash FROM miniapp_grants WHERE owner=? AND sid=?)",(owner,sid))
+        # A new invitation invalidates all previous unredeemed ones
+        # for this exact owned session, never another tenant.
+        self.db.execute('DELETE FROM miniapp_grants WHERE owner=? AND sid=? AND consumed IS NULL',(owner,sid))
+        self.db.execute('INSERT INTO miniapp_grants VALUES(?,?,?,?,?,NULL)',
+            (hashlib.sha256(token.encode()).hexdigest(),str(actor),owner,sid,now+TTL))
+        return token
 
     def redeem(self,token,raw_init_data,bot_token):
         if not isinstance(token,str) or not TOKEN.fullmatch(token):
