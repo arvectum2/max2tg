@@ -28,7 +28,7 @@ class Max(FakeMaxClient):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strict_binding",[False,True])
-async def test_capture_and_materialize_real_stopped_runtime(tmp_path,strict_binding):
+async def test_capture_and_materialize_real_stopped_runtime(tmp_path,strict_binding,monkeypatch):
     with tempfile.TemporaryDirectory(prefix='m2bk-',dir='/tmp') as short:
         base=Path(short);registry=CapsuleRegistry(base/'registry');o=SharedOnboarding(registry);b=bot();states={};channels={};workers=[];sessions=[]
         for i in range(2):
@@ -149,6 +149,125 @@ async def test_capture_and_materialize_real_stopped_runtime(tmp_path,strict_bind
                 await launch_verified_restore(unsafe_anchor,newroot,layout,secret_keys=secret_keys,start=unexpected)
             unexpected.assert_not_awaited()
             assert not unsafe_anchor._load()['dirty']
+        finally:shutil.copy2(restored/'gateway-capsules.sqlite3',newroot/'capsules.sqlite3')
+        # A clock-less legacy snapshot is not safe merely because its own
+        # independent anchor is clean and its grants are quiescent.
+        legacy=base/'clockless-snapshot';shutil.copytree(restored,legacy)
+        legacy_anchor_dir=base/'clockless-anchor';legacy_anchor_dir.mkdir(mode=0o700)
+        legacy_anchor=RecoveryAnchor(legacy_anchor_dir)
+        with closing(sqlite3.connect(legacy/'gateway-capsules.sqlite3',isolation_level=None)) as db:
+            db.execute('DROP TABLE miniapp_clock_floor')
+            db.execute('PRAGMA journal_mode=DELETE')
+        legacy_anchor.capture(legacy,set(record['manifest']),quiescent=True)
+        shutil.copy2(legacy/'gateway-capsules.sqlite3',newroot/'capsules.sqlite3')
+        try:
+            with pytest.raises(PermissionError,match='recovery schema'):
+                await launch_verified_restore(legacy_anchor,newroot,layout,secret_keys=secret_keys,start=unexpected)
+            unexpected.assert_not_awaited()
+            assert not legacy_anchor._load()['dirty']
+            from app.coordinated_backup import migrate_verified_legacy_admission
+            import time
+            lr=legacy_anchor._load()
+            migration_states={sid:parts[0] for sid,parts in layout.items()}
+            now=int(time.time())+1
+            def migrate(states=migration_states,**overrides):
+                kw=dict(provisioning_stopped=True,operator_approved=True,
+                        expected_epoch=lr['epoch'],expected_generation=lr['generation'],
+                        trusted_history_ceiling=now,trusted_now=now)
+                kw.update(overrides)
+                return migrate_verified_legacy_admission(newroot,states,legacy_anchor,**kw)
+            with pytest.raises(PermissionError,match='clean legacy anchor'):
+                migrate(expected_generation=lr['generation']+1)
+            with pytest.raises(PermissionError,match='Incomplete legacy checkpoint'):
+                migrate({sessions[0][0]:migration_states[sessions[0][0]]})
+            held=RuntimeLock(migration_states[sessions[0][0]]/'worker.lock')
+            try:
+                with pytest.raises(BlockingIOError):migrate()
+            finally:held.close()
+            member=newroot/'inbox.sqlite3';original=member.read_bytes()
+            member.write_bytes(original+b'x')
+            try:
+                with pytest.raises(PermissionError,match='differs from anchor'):migrate()
+            finally:member.write_bytes(original)
+            assert not legacy_anchor._load()['dirty']
+            from app.miniapp_admission_guard import AdmissionGuard
+            guard_dir=base/'migration-guard';guard_dir.mkdir(mode=0o700)
+            guard=AdmissionGuard(guard_dir,newroot)
+            with guard.locked():
+                with pytest.raises(BlockingIOError):migrate(admission_guard=guard)
+            for suffix in ('-wal','-shm','-journal'):
+                sidecar=newroot/('capsules.sqlite3'+suffix)
+                sidecar.write_bytes(b'synthetic sidecar')
+                before=(newroot/'capsules.sqlite3').read_bytes()
+                with pytest.raises(PermissionError,match='sidecar'):migrate(admission_guard=guard)
+                assert sidecar.read_bytes()==b'synthetic sidecar'
+                assert (newroot/'capsules.sqlite3').read_bytes()==before
+                assert not legacy_anchor._load()['dirty'] and not guard.path.exists()
+                sidecar.unlink()
+                sidecar.symlink_to(base/'synthetic-missing-target')
+                with pytest.raises(PermissionError,match='sidecar'):migrate(admission_guard=guard)
+                assert sidecar.is_symlink() and not legacy_anchor._load()['dirty']
+                sidecar.unlink()
+            guard.path.write_text('{}')
+            with pytest.raises(PermissionError,match='Existing admission guard'):
+                migrate(admission_guard=guard)
+            assert not legacy_anchor._load()['dirty']
+            guard.path.unlink()
+            result=migrate(admission_guard=guard)
+            assert result==dict(cancelled_requests=0,revoked_invitations=0,proof_after=now)
+            assert legacy_anchor._load()['dirty']
+            with closing(sqlite3.connect(newroot/'capsules.sqlite3')) as db:
+                from app.miniapp_admission import clock_record
+                assert clock_record(db)==(now,now)
+                with guard.locked():assert not guard._check(db)['dirty']
+            with closing(sqlite3.connect((newroot/'capsules.sqlite3').as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+                from app.miniapp_admission import guard_binding
+                assert guard_binding(db)==guard._load()['binding']
+            with pytest.raises(PermissionError,match='clean legacy anchor'):migrate()
+            with pytest.raises(PermissionError,match='Dirty anchor'):
+                await launch_verified_restore(legacy_anchor,newroot,layout,secret_keys=secret_keys,start=unexpected)
+            unexpected.assert_not_awaited()
+            # Even a failed migration after the dirty write must not enable
+            # rollback to the old authority or silently clean the anchor.
+            shutil.copy2(legacy/'gateway-capsules.sqlite3',newroot/'capsules.sqlite3')
+            faildir=base/'clockless-failed-anchor';faildir.mkdir(mode=0o700)
+            failanchor=RecoveryAnchor(faildir)
+            fr=failanchor.capture(legacy,set(record['manifest']),quiescent=True)
+            with pytest.raises(PermissionError,match='Historical|historical'):
+                migrate_verified_legacy_admission(newroot,migration_states,failanchor,
+                    provisioning_stopped=True,operator_approved=True,
+                    expected_epoch=fr['epoch'],expected_generation=fr['generation'],
+                    trusted_history_ceiling=now+1,trusted_now=now)
+            assert failanchor._load()['dirty']
+            assert (newroot/'capsules.sqlite3').read_bytes()==(legacy/'gateway-capsules.sqlite3').read_bytes()
+            with pytest.raises(PermissionError,match='Dirty anchor'):
+                await launch_verified_restore(failanchor,newroot,layout,secret_keys=secret_keys,start=unexpected)
+            unexpected.assert_not_awaited()
+            # Migration committed but final guard publication failed. Both
+            # independent barriers must prevent startup, not auto-reconcile.
+            shutil.copy2(legacy/'gateway-capsules.sqlite3',newroot/'capsules.sqlite3')
+            postdir=base/'post-migration-anchor';postdir.mkdir(mode=0o700)
+            postanchor=RecoveryAnchor(postdir)
+            pr=postanchor.capture(legacy,set(record['manifest']),quiescent=True)
+            postguarddir=base/'post-migration-guard';postguarddir.mkdir(mode=0o700)
+            postguard=AdmissionGuard(postguarddir,newroot)
+            import app.miniapp_admission_guard as guard_module
+            publish=guard_module._publish
+            def fail_clean(path,data):
+                if path==postguard.path and not data['dirty']:
+                    raise OSError('synthetic final guard failure')
+                return publish(path,data)
+            with monkeypatch.context() as mp:
+                mp.setattr(guard_module,'_publish',fail_clean)
+                with pytest.raises(OSError,match='synthetic final guard failure'):
+                    migrate_verified_legacy_admission(newroot,migration_states,postanchor,
+                        provisioning_stopped=True,operator_approved=True,
+                        expected_epoch=pr['epoch'],expected_generation=pr['generation'],
+                        trusted_history_ceiling=now,trusted_now=now,admission_guard=postguard)
+            assert postanchor._load()['dirty'] and postguard._load()['dirty']
+            with pytest.raises(PermissionError,match='Dirty anchor'):
+                await launch_verified_restore(postanchor,newroot,layout,secret_keys=secret_keys,start=unexpected,admission_guard=postguard)
+            unexpected.assert_not_awaited()
         finally:shutil.copy2(restored/'gateway-capsules.sqlite3',newroot/'capsules.sqlite3')
         # Account binding must be authenticated before burning the restore anchor.
         from app.encrypted_storage import install_envelope

@@ -7,7 +7,7 @@ callback or public API; no live deployment entrypoint.
 from contextlib import ExitStack
 import hmac,json,sqlite3
 from contextlib import closing
-from app.coordinated_backup import GATEWAY,WORKER,_disjoint,_lock
+from app.coordinated_backup import GATEWAY,WORKER,_disjoint,_lock,_guard_policy
 from app.recovery_manifest import _private_dir,_file,_digest,RecoveryAnchor
 from app.runtime_lock import RuntimeLock
 from app.capsule_registry import TENANT_ID
@@ -16,7 +16,7 @@ from app.worker_provision import _read
 from app.miniapp_backup_fence import assert_admission_quiescent
 
 
-async def launch_verified_restore(anchor:RecoveryAnchor,registry,workers,*,start,secret_keys=None,require_account_binding=False):
+async def launch_verified_restore(anchor:RecoveryAnchor,registry,workers,*,start,secret_keys=None,require_account_binding=False,admission_guard=None):
     """Check exact restored data, separate retained keys, then burn clean anchor.
 
     `workers` maps sid to (state, channel, secret). `start` is trusted async
@@ -51,6 +51,11 @@ async def launch_verified_restore(anchor:RecoveryAnchor,registry,workers,*,start
                 if not hmac.compare_digest(_digest(p),record['manifest'][name]):raise PermissionError('Restored delivery state differs from checkpoint')
             _private_dir(root/'tenants')
             with closing(sqlite3.connect((root/'capsules.sqlite3').as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+                guard=_guard_policy(db,admission_guard)
+                if guard is not None:
+                    _disjoint([anchor.root,root,guard.root,*[p for parts in paths.values() for p in parts],*key_roots])
+                    stack.enter_context(guard.locked())
+                    guard._check(db)
                 assert_admission_quiescent(db)
                 rows=db.execute('SELECT session_id,telegram_mode,credential_mode,tg_chat_id FROM capsules').fetchall()
                 if {r[0] for r in rows}!=set(paths) or any(m!='shared' or c!='external' for _,m,c,_ in rows):raise PermissionError('Restored tenant set mismatch')

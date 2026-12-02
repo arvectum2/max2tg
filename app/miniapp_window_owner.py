@@ -5,31 +5,17 @@ reservation automatically. Trusted callers must independently prove worker
 exclusion and complete browser cohort retirement.
 """
 from dataclasses import dataclass
+from app.miniapp_admission import verify_current_schema
 import math
 import re
 import secrets
 import time
+import sqlite3
 
 HASH=re.compile(r'[0-9a-f]{64}')
 
 
-@dataclass(frozen=True)
-class Reservation:
-    claim:str
-    sid:str
-    owner:str
-    actor:int
-    grant_hash:str
-    deadline:float
-
-
-class WindowOwner:
-    def __init__(self,admission,*,verify_stopped,clock=time.monotonic):
-        if not callable(verify_stopped):raise ValueError('Worker exclusion proof required')
-        self.admission=admission;self.db=admission.db
-        self.verify_stopped=verify_stopped;self.clock=clock
-        self.reservation=None;self.used=False
-        self.db.executescript("""
+WINDOW_DDL="""
         CREATE TABLE IF NOT EXISTS miniapp_window_claims(
             claim TEXT PRIMARY KEY,
             sid TEXT NOT NULL REFERENCES capsules(session_id),
@@ -49,16 +35,46 @@ class WindowOwner:
           BEGIN
             SELECT RAISE(ABORT,'Authorization window retirement required');
           END;
-        """)
+        """
 
-    def _waiting(self,key):
+def create_window_schema_in_transaction(db):
+    """Install the exact window fence without executescript implicit commit."""
+    if not db.in_transaction:raise PermissionError('Explicit schema transaction required')
+    statement=''
+    for line in WINDOW_DDL.splitlines(True):
+        statement+=line
+        if sqlite3.complete_statement(statement):
+            db.execute(statement)
+            statement=''
+    if statement.strip():raise PermissionError('Incomplete window schema')
+
+
+@dataclass(frozen=True)
+class Reservation:
+    claim:str
+    sid:str
+    owner:str
+    actor:int
+    grant_hash:str
+    deadline:float
+
+
+class WindowOwner:
+    def __init__(self,admission,*,verify_stopped,clock=time.monotonic):
+        if not callable(verify_stopped):raise ValueError('Worker exclusion proof required')
+        self.admission=admission;self.db=admission.db
+        self.verify_stopped=verify_stopped;self.clock=clock
+        self.reservation=None;self.used=False;self.invalidated=False;self.last_mono=None
+        verify_current_schema(self.db)
+        self.db.executescript(WINDOW_DDL)
+
+    def _waiting(self,key,now):
         row=self.db.execute("""SELECT g.actor,g.owner,g.sid,g.consumed,
                        r.expires,r.state FROM miniapp_requests r
                        JOIN miniapp_grants g ON g.token_hash=r.grant_hash
                        WHERE r.grant_hash=?""",(key,)).fetchone()
         if row is None or row['consumed'] is None or row['state']!='WAITING':
             raise PermissionError('Request unavailable')
-        now=self.admission.clock()
         if not math.isfinite(now) or not 0<row['expires']-now<=120:
             raise PermissionError('Request expired')
         self.admission._eligible(int(row['actor']),row['owner'],row['sid'])
@@ -74,30 +90,26 @@ class WindowOwner:
             raise PermissionError('Invalid actor')
         self.admission.plane.capsules._check_id(owner)
         self.admission.plane.capsules._check_id(sid)
-        self.db.execute('BEGIN IMMEDIATE')
-        try:
-            row=self._waiting(grant_hash)
+        with self.admission._transaction() as observe:
+            row=self._waiting(grant_hash,observe())
             if (row['actor'],row['owner'],row['sid'])!=(str(actor),owner,sid):
                 raise PermissionError('Request identity mismatch')
             if self.db.execute("SELECT 1 FROM miniapp_window_claims WHERE grant_hash=? OR (sid=? AND state!='RETIRED')",(grant_hash,sid)).fetchone():
                 raise PermissionError('Window already reserved or used')
             if self.verify_stopped(sid) is not True:
                 raise PermissionError('Worker exclusion unverified')
-            row=self._waiting(grant_hash)
+            now=observe();row=self._waiting(grant_hash,now)
             if (row['actor'],row['owner'],row['sid'])!=(str(actor),owner,sid):
                 raise PermissionError('Request identity changed')
-            remaining=row['expires']-self.admission.clock()
+            remaining=row['expires']-now
             start=self.clock()
-            if not math.isfinite(start) or not 0<remaining<=120:
+            if type(start) not in (float,int) or not 0<=start<1e15 or not 0<remaining<=120:
                 raise PermissionError('Request expired')
             reservation=Reservation(secrets.token_hex(24),sid,owner,actor,grant_hash,start+remaining)
             self.db.execute("INSERT INTO miniapp_window_claims VALUES(?,?,?,?,?,'RESERVED',?)",
-                (reservation.claim,sid,owner,str(actor),grant_hash,self.admission.clock()))
-            self.db.execute('COMMIT')
-            self.reservation=reservation
-            return {'state':'RESERVED','browser_launch_authorized':False}
-        except BaseException:
-            self.db.execute('ROLLBACK');raise
+                (reservation.claim,sid,owner,str(actor),grant_hash,now))
+        self.reservation=reservation;self.last_mono=start
+        return {'state':'RESERVED','browser_launch_authorized':False}
 
     def _record(self):
         r=self.reservation
@@ -107,23 +119,48 @@ class WindowOwner:
             raise PermissionError('Reservation mismatch')
         return row
 
+    def _monotonic_valid(self,deadline):
+        now=self.clock()
+        if (type(now) not in (float,int) or self.last_mono is None
+                or not self.last_mono<=now<deadline):
+            return False
+        self.last_mono=now
+        return True
+
     def valid(self):
-        """Local lifetime check, not an independent process watchdog."""
+        """One invalid observation is terminal; retirement remains possible."""
+        if self.invalidated:return False
         try:
             r=self.reservation
-            if r is None or self._record()['state']!='RESERVED' or not self.clock()<r.deadline:
-                return False
-            row=self._waiting(r.grant_hash)
-            if (row['sid'],row['owner'],row['actor'])!=(r.sid,r.owner,str(r.actor)) or self.verify_stopped(r.sid) is not True:
-                return False
-            row=self._waiting(r.grant_hash)
-            return (self._record()['state']=='RESERVED' and
-                (row['sid'],row['owner'],row['actor'])==(r.sid,r.owner,str(r.actor)) and
-                self.clock()<r.deadline)
-        except (PermissionError,KeyError,ValueError):return False
+            if r is None:return False
+            with self.admission._transaction(wait=False) as observe:
+                now=observe()
+                if self._record()['state']!='RESERVED' or not self._monotonic_valid(r.deadline):
+                    raise PermissionError('Reservation invalid')
+                row=self._waiting(r.grant_hash,now)
+                if (row['sid'],row['owner'],row['actor'])!=(r.sid,r.owner,str(r.actor)) or self.verify_stopped(r.sid) is not True:
+                    raise PermissionError('Reservation invalid')
+                row=self._waiting(r.grant_hash,observe())
+                if not (self._record()['state']=='RESERVED' and
+                    (row['sid'],row['owner'],row['actor'])==(r.sid,r.owner,str(r.actor)) and
+                    self._monotonic_valid(r.deadline)):
+                    raise PermissionError('Reservation invalid')
+            return True
+        except (PermissionError,KeyError,ValueError):
+            self.invalidated=True
+            return False
+        except BaseException:
+            self.invalidated=True
+            raise
 
     def retire(self,*,retire_and_verify):
         """Persist intent before exact teardown; failed proof blocks reuse."""
+        guard=getattr(self.admission,'guard',None)
+        if guard is None:return self._retire(retire_and_verify=retire_and_verify)
+        with guard.retirement(self.db):
+            return self._retire(retire_and_verify=retire_and_verify)
+
+    def _retire(self,*,retire_and_verify):
         r=self.reservation
         if r is None or not callable(retire_and_verify):
             raise PermissionError('Exact retirement required')
