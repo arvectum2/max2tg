@@ -125,9 +125,9 @@ async def private_account_command(update,plane):
             await msg.reply_text("Привязка временно недоступна. Повтори позже.")
         else:
             await msg.reply_text("Telegram подключён. MAX-сессия будет доступна после настройки.")
-    elif len(parts)==1 and parts[0] in ("/start","/status"):
+    elif len(parts)==1 and parts[0] in ("/start","/status","/diagnostics"):
         from app.bot_account_menu import account_page
-        try:text,markup=account_page(plane,actor.id,'home' if parts[0]=='/start' else 'sessions')
+        try:text,markup=account_page(plane,actor.id,{'/start':'home','/status':'sessions','/diagnostics':'diagnostics'}[parts[0]])
         except sqlite3.Error:
             await msg.reply_text("Меню временно недоступно. Повтори позже.")
         else:await msg.reply_text(text,reply_markup=markup)

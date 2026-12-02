@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import secrets
 import struct
+import re
 
 from app.telegram_inbox import MAX_UPDATE_BYTES,WorkerUnavailable,identity
 from app.capsule_registry import CapsuleRegistry
@@ -96,6 +97,30 @@ async def _write_frame(writer:asyncio.StreamWriter,payload:bytes):
     await writer.drain()
 
 
+def _diagnostic_key(key, direction):
+    return hmac.new(key, b"max2tg-worker-diagnostic-v1:" + direction, hashlib.sha256).digest()
+
+
+async def worker_diagnostic(sid, actor, socket_path, key):
+    """One bounded challenge; no update is dispatched, no retries."""
+    from app.worker_diagnostics import STATES
+    nonce = secrets.token_hex(16)
+    request = {"session_id": sid, "action": "diagnostic", "actor": actor, "nonce": nonce}
+    async with asyncio.timeout(.4):
+        reader, writer = await asyncio.open_unix_connection(str(socket_path))
+        try:
+            await _write_frame(writer, _signed(request, _diagnostic_key(key, b"request")))
+            response = _verify(await _read_frame(reader), _diagnostic_key(key, b"response"))
+            if (set(response) != {"session_id", "nonce", "state"}
+                    or response["session_id"] != sid or response["nonce"] != nonce
+                    or type(response["state"]) is not str or response["state"] not in STATES):
+                raise ValueError("Invalid diagnostic response")
+            return response["state"]
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
 class CapsuleIpcClient:
     def __init__(self,registry:CapsuleRegistry, *, socket_for=None):
         self.registry=registry
@@ -138,20 +163,36 @@ class CapsuleIpcServer:
         self.key=ensure_ipc_key(registry,sid).read_bytes()
         self._server=None
         self._connections=set()
-        self.local_acl=None
+        self.local_acl=None;self.diagnostic=None
 
     @classmethod
     def isolated(cls,sid,path,key,forum,actor,handler):
         CapsuleRegistry._check_id(sid)
         if type(forum) is not int or forum>=0 or type(actor) is not int or actor<=0 or len(key)!=32:raise ValueError('Invalid isolated channel')
         obj=cls.__new__(cls);obj.sid=sid;obj.path=Path(path);obj.key=key;obj.handler=handler
-        obj.local_acl=(forum,{actor});obj._server=None;obj._connections=set()
+        obj.local_acl=(forum,{actor});obj._server=None;obj._connections=set();obj.diagnostic=None
         return obj
 
     async def _receive(self,reader,writer):
         task=asyncio.current_task();self._connections.add(task)
         try:
-            request=_verify(await asyncio.wait_for(_read_frame(reader),6),self.key)
+            frame=await asyncio.wait_for(_read_frame(reader),6)
+            envelope=json.loads(frame)
+            body=envelope.get("payload") if isinstance(envelope,dict) else None
+            if isinstance(body,dict) and body.get("action")=="diagnostic":
+                request=_verify(frame,_diagnostic_key(self.key,b"request"))
+                if (self.local_acl is None or self.diagnostic is None
+                        or set(request)!={"session_id","action","actor","nonce"}
+                        or request["session_id"]!=self.sid
+                        or type(request["actor"]) is not int
+                        or request["actor"] not in self.local_acl[1]
+                        or type(request["nonce"]) is not str
+                        or not re.fullmatch(r"[a-f0-9]{32}",request["nonce"])):
+                    raise PermissionError("Diagnostic not admitted")
+                response={"session_id":self.sid,"nonce":request["nonce"],"state":self.diagnostic()}
+                await _write_frame(writer,_signed(response,_diagnostic_key(self.key,b"response")))
+                return
+            request=_verify(frame,self.key)
             if request.get("session_id")!=self.sid:
                 raise PermissionError("Other capsule ID")
             update=request.get("update")
