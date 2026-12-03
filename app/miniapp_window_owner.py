@@ -65,8 +65,17 @@ class WindowOwner:
         self.admission=admission;self.db=admission.db
         self.verify_stopped=verify_stopped;self.clock=clock
         self.reservation=None;self.used=False;self.invalidated=False;self.last_mono=None
-        verify_current_schema(self.db)
-        self.db.executescript(WINDOW_DDL)
+        # Serialize schema verification and installation with other registry writers.
+        # executescript implicitly commits and can expose incomplete window fences.
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            verify_current_schema(self.db)
+            create_window_schema_in_transaction(self.db)
+            verify_current_schema(self.db)
+            self.db.execute('COMMIT')
+        except BaseException:
+            if self.db.in_transaction:self.db.execute('ROLLBACK')
+            raise
 
     def _waiting(self,key,now):
         row=self.db.execute("""SELECT g.actor,g.owner,g.sid,g.consumed,
