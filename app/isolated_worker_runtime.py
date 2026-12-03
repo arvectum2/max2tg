@@ -10,7 +10,7 @@ from app.telegram_egress_ipc import GatewayEgressIpcClient,_read_private_key
 from app.telegram_ipc import CapsuleIpcServer
 
 class IsolatedWorkerRuntime(SharedWorkerRuntime):
-    def __init__(self,sid,state,channel,key_file,forum,actor,client):
+    def __init__(self,sid,state,channel,key_file,forum,actor,client,*,diagnostics=False):
         CapsuleRegistry._check_id(sid)
         if type(forum) is not int or forum>=0 or type(actor) is not int or actor<=0:raise ValueError('Invalid local ACL')
         state=Path(state).absolute();channel=Path(channel).absolute();key_file=Path(key_file).absolute()
@@ -23,6 +23,9 @@ class IsolatedWorkerRuntime(SharedWorkerRuntime):
         try:
             ipc=GatewayEgressIpcClient(sid,channel/'egress.sock',key_file)
             self._init_local(state,ipc,lambda handler:CapsuleIpcServer.isolated(sid,channel/'ingress.sock',key,forum,actor,handler))
+            if diagnostics is True:
+                from app.worker_diagnostics import observe
+                self.server.diagnostic=lambda:observe(self.client) if self.started else "UNKNOWN"
         except BaseException:
             if self.ledger:self.ledger.close()
             if self.egress:self.egress.close()

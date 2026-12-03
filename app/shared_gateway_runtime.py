@@ -38,7 +38,7 @@ class SharedGatewayRuntime:
         if account_ui_origin is not None and not managed:raise ValueError('Account UI requires managed shared budget')
         if (account_ui_origin is None)!=(admission_guard is None):
             raise PermissionError('Account UI requires explicit retained admission guard')
-        self.account_ui=None
+        self.account_ui=None;self.diagnostics=None
         self.balanced=balanced
         self.wal_maintenance=None;self.profile=profile;self.managed=managed;self._opened=set();self.bot_id=None;self.poll_failures=0
         self.registry=registry;self.bot=bot;self.lock=RuntimeLock(registry.root/'shared-gateway.lock')
@@ -58,8 +58,10 @@ class SharedGatewayRuntime:
                 from app.miniapp_admission_guard import GuardedMiniAppAdmission
                 from app.miniapp_entry import MiniAppEntry
                 from app.managed_account_ui import ManagedAccountUI
+                from app.gateway_diagnostics import GatewayDiagnostics
+                self.diagnostics=GatewayDiagnostics(self)
                 self.account_ui=ManagedAccountUI(self.plane,self.bot,
-                    miniapp=MiniAppEntry(GuardedMiniAppAdmission(self.plane,admission_guard),origin=account_ui_origin))
+                    miniapp=MiniAppEntry(GuardedMiniAppAdmission(self.plane,admission_guard),origin=account_ui_origin),gateway=self.diagnostics)
             self.provisioner=SharedTopicProvisioner(self.plane)
             # Bound the extra verification demand to at most four fixed,
             # pre-mounted channels. Large/weighted cohorts retain 21 s.
@@ -166,11 +168,14 @@ class SharedGatewayRuntime:
         async with self._poll_lock:
             if not self.started:raise RuntimeError('Gateway not started')
             offset=self._offset()
+            if self.diagnostics:self.diagnostics.poll_unavailable()
             try:updates=await self.bot.get_updates(offset=offset,limit=100,timeout=timeout,allowed_updates=['message','edited_message','message_reaction','callback_query','chat_member','my_chat_member'])
             except (ApiDeferred,RetryAfter):
+                if self.diagnostics:self.diagnostics.poll_unavailable()
                 if not self.managed:raise
                 return 0
             except NetworkError as exc:
+                if self.diagnostics:self.diagnostics.poll_unavailable()
                 # BadRequest derives from NetworkError in PTB; retry only the
                 # exact transport error classes on read-only getUpdates.
                 if not self.managed or type(exc) not in (NetworkError,TimedOut):raise
@@ -206,6 +211,7 @@ class SharedGatewayRuntime:
             if self.poll_failures:
                 self._invalidate_poll_leases()
                 self.poll_failures=0
+            if self.diagnostics:self.diagnostics.poll_success()
             if account_actions:await self.account_ui.dispatch(account_actions)
             return count
 

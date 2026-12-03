@@ -172,3 +172,170 @@ async def test_account_ui_requires_retained_guard(runtime):
     # Failed admission start released gateway lock; ordinary non-auth route can run.
     g=SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True)
     await g.close()
+
+
+async def test_diagnostics_through_managed_poller(runtime):
+    r,_o,_sid,raw,guard=runtime
+    g=SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True,account_ui_origin=ORIGIN,admission_guard=guard)
+    try:
+        await g.start()
+        before=r.list_capsules()
+        raw.get_updates.return_value=[private(1,'/diagnostics'),callback(2,'diagnostics'),private(3,'/diagnostics',actor=202)]
+        assert await g.poll_once()==0
+        assert g._offset()==4
+        assert raw.send_message.await_count==2
+        assert 'живое соединение не проверено' in raw.send_message.await_args_list[0].kwargs['text']
+        assert 'Нет доступных сессий' in raw.send_message.await_args_list[1].kwargs['text']
+        assert raw.edit_message_text.await_count==1
+        assert g.inbox.db.execute('SELECT COUNT(*) FROM telegram_ingress').fetchone()[0]==0
+        assert before==r.list_capsules()
+    finally:await g.close()
+
+
+async def test_gateway_diagnostics_counts_and_freshness(runtime):
+    import tempfile
+    from pathlib import Path
+    r,o,sid,raw,guard=runtime
+    await o.verify_forum(REQ,raw)
+    o.confirm_provisioned(REQ,check=lambda *_:True)
+    await o.activate(REQ,raw,check=lambda *_:True)
+    o.plane.bind_topic(sid,42,77,ACTOR)
+    with tempfile.TemporaryDirectory(prefix='m2diag-',dir='/tmp') as channel:
+        g=SharedGatewayRuntime(r,raw,channels={sid:Path(channel)},external_only=True,managed=True,account_ui_origin=ORIGIN,admission_guard=guard)
+        try:
+            await g.start()
+            clock=[100.]
+            g.diagnostics.clock=lambda:clock[0]
+            assert 'нет свежего' in g.diagnostics.polling_label()
+            g.egress.enqueue(sid,'synthetic:1','private payload',max_chat_id=42)
+            foreign=r.create_account()
+            o.plane.claim_owner(202,o.plane.generate_claim(foreign))
+            foreign_sid=r.create_capsule(foreign)
+            # Synthetic ledger rows exercise bounded counting without network.
+            for i in range(101):
+                g.inbox.db.execute("INSERT INTO telegram_ingress VALUES(?,?,?,?,?,?,?,?)",
+                    (1000+i,sid,str(FORUM),str(ACTOR),'synthetic','x','UNKNOWN',1.))
+            g.inbox.db.execute("INSERT INTO telegram_ingress VALUES(?,?,?,?,?,?,?,?)",
+                (2000,foreign_sid,'-999','202','secret foreign','x','BLOCKED',1.))
+            raw.get_updates.return_value=[private(1,'/diagnostics'),_telegram_update(2,ACTOR,FORUM,77,'ordinary')]
+            assert await g.poll_once()==1
+            text=raw.send_message.await_args.kwargs['text']
+            assert 'ответ Bot API получен 0 с назад' in text
+            assert 'TG→MAX: ждут 1, в работе 0, неизвестно >100, заблокировано 0' in text
+            assert 'MAX→TG: ждут 1, в работе 0, неизвестно 0' in text
+            assert 'private payload' not in text and 'secret foreign' not in text
+            assert sid not in text and foreign_sid not in text
+            with pytest.raises(PermissionError):g.diagnostics.describe(202,sid)
+            clock[0]=176.
+            assert 'нет свежего' in g.diagnostics.polling_label()
+            raw.get_updates.side_effect=TimedOut()
+            assert await g.poll_once()==0
+            assert 'недоступна' in g.diagnostics.polling_label()
+        finally:await g.close()
+
+
+async def test_worker_label_rechecks_ownership_after_ipc(runtime,monkeypatch):
+    from pathlib import Path
+    import tempfile
+    from app.telegram_ipc import ensure_ipc_key
+    r,o,sid,raw,guard=runtime
+    await o.verify_forum(REQ,raw)
+    o.confirm_provisioned(REQ,check=lambda *_:True)
+    await o.activate(REQ,raw,check=lambda *_:True)
+    ensure_ipc_key(r,sid)
+    with tempfile.TemporaryDirectory(prefix='m2diag-',dir='/tmp') as channel:
+        g=SharedGatewayRuntime(r,raw,channels={sid:Path(channel)},external_only=True,managed=True,account_ui_origin=ORIGIN,admission_guard=guard)
+        try:
+            await g.start()
+            observed=AsyncMock(return_value='AUTHORIZED_RECENT_RX')
+            monkeypatch.setattr('app.telegram_ipc.worker_diagnostic',observed)
+            assert await g.diagnostics.worker_labels(202)=={}
+            observed.assert_not_awaited()
+            assert await g.diagnostics.worker_labels(ACTOR)=={sid:'AUTHORIZED_RECENT_RX'}
+            observed.assert_awaited_once()
+            async def revoked(*args):
+                r.db.execute("UPDATE capsules SET desired_active=0 WHERE session_id=?",(sid,))
+                return 'AUTHORIZED_RECENT_RX'
+            observed.side_effect=revoked
+            assert await g.diagnostics.worker_labels(ACTOR)=={sid:'UNKNOWN'}
+        finally:await g.close()
+
+
+async def test_diagnostic_locked_database_explicit_reply(runtime,tmp_path,monkeypatch):
+    import sqlite3
+    from app.account_diagnostics import UNAVAILABLE
+    r,o,sid,raw,guard=runtime
+    g=SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True,account_ui_origin=ORIGIN,admission_guard=guard)
+    locked=tmp_path/"locked.sqlite3"
+    db=sqlite3.connect(locked,isolation_level=None)
+    locked.chmod(0o600)
+    db.execute("CREATE TABLE fixture(x)")
+    db.execute("BEGIN EXCLUSIVE")
+    try:
+        await g.start()
+        monkeypatch.setattr(r,"db_path",locked)
+        raw.get_updates.return_value=[private(1,"/diagnostics"),callback(2,"diagnostics")]
+        assert await g.poll_once()==0
+        assert g._offset()==3
+        assert raw.send_message.await_args.kwargs["text"]==UNAVAILABLE
+        assert raw.edit_message_text.await_args.kwargs["text"]==UNAVAILABLE
+    finally:
+        db.close();await g.close()
+
+
+async def test_slow_diagnostic_reader_does_not_block_loop_or_spawn_more(runtime,monkeypatch):
+    import asyncio,time,threading
+    from app import gateway_diagnostics as module
+    from app.account_diagnostics import UNAVAILABLE
+    r,o,sid,raw,guard=runtime
+    g=SharedGatewayRuntime(r,raw,channels={},external_only=True,managed=True,account_ui_origin=ORIGIN,admission_guard=guard)
+    started=threading.Event();release=threading.Event();calls=[]
+    def slow(*args,**kw):
+        calls.append(1);started.set();release.wait(3)
+        raise TimeoutError()
+    monkeypatch.setattr(module,"_read_snapshot",slow)
+    try:
+        await g.start()
+        before=time.monotonic()
+        task=asyncio.create_task(g.diagnostics.read_text(ACTOR))
+        ticks=0
+        while not task.done():
+            await asyncio.sleep(.01);ticks+=1
+        assert await task==UNAVAILABLE and started.is_set()
+        assert time.monotonic()-before<.8 and ticks>=5
+        assert await g.diagnostics.read_text(ACTOR)==UNAVAILABLE
+        assert len(calls)==1
+    finally:
+        release.set()
+        if g.diagnostics._read_job is not None:
+            await asyncio.gather(g.diagnostics._read_job,return_exceptions=True)
+        await g.close()
+
+
+async def test_diagnostic_read_text_rechecks_route_after_ipc(runtime,monkeypatch):
+    from pathlib import Path
+    import tempfile
+    from app.telegram_ipc import ensure_ipc_key
+    r,o,sid,raw,guard=runtime
+    await o.verify_forum(REQ,raw)
+    o.confirm_provisioned(REQ,check=lambda *_:True)
+    await o.activate(REQ,raw,check=lambda *_:True)
+    ensure_ipc_key(r,sid)
+    with tempfile.TemporaryDirectory(prefix='m2diag-',dir='/tmp') as channel:
+        g=SharedGatewayRuntime(r,raw,channels={sid:Path(channel)},external_only=True,managed=True,account_ui_origin=ORIGIN,admission_guard=guard)
+        try:
+            await g.start()
+            observed=AsyncMock(return_value='AUTHORIZED_RECENT_RX')
+            monkeypatch.setattr('app.telegram_ipc.worker_diagnostic',observed)
+            assert 'Нет доступных сессий' in await g.diagnostics.read_text(202)
+            observed.assert_not_awaited()
+            assert 'недавно получены данные' in await g.diagnostics.read_text(ACTOR)
+            async def revoked(*args):
+                r.db.execute("UPDATE capsules SET desired_active=0 WHERE session_id=?",(sid,))
+                return 'AUTHORIZED_RECENT_RX'
+            observed.side_effect=revoked
+            text=await g.diagnostics.read_text(ACTOR)
+            assert 'недавно получены данные' not in text
+            assert 'TG→MAX: ждут' not in text
+            assert sid not in text
+        finally:await g.close()

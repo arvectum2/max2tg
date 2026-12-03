@@ -38,7 +38,7 @@ def test_menu_is_owner_scoped_and_contains_only_navigation(plane):
         assert 'не проверка соединения' in text
         assert 'PRIVATE_MARKER' not in text and 'ONLINE' not in text
         assert [b.callback_data for line in markup.inline_keyboard for b in line]==[
-            'account:sessions','account:connect','account:help']
+            'account:sessions','account:connect','account:diagnostics','account:help']
         for row in plane.capsules.list_capsules():
             assert row['session_id'] not in text and row['user_id'] not in text
 

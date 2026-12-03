@@ -66,6 +66,7 @@ def classify(update,bot_id):
         parts=text.split()
         if parts==['/start']:return True,AccountAction(actor['id'],'home')
         if parts==['/status']:return True,AccountAction(actor['id'],'sessions')
+        if parts==['/diagnostics']:return True,AccountAction(actor['id'],'diagnostics')
         if len(parts)==2 and parts[0]=='/start':
             return True,AccountAction(actor['id'],'claim',claim=parts[1])
         return True,None
@@ -73,8 +74,8 @@ def classify(update,bot_id):
 
 
 class ManagedAccountUI:
-    def __init__(self,plane,bot,*,miniapp=None):
-        self.plane=plane;self.bot=bot;self.miniapp=miniapp
+    def __init__(self,plane,bot,*,miniapp=None,gateway=None):
+        self.plane=plane;self.bot=bot;self.miniapp=miniapp;self.gateway=gateway
         if miniapp is not None and miniapp.admission.plane is not plane:
             raise ValueError('Mini App registry mismatch')
 
@@ -89,7 +90,11 @@ class ManagedAccountUI:
             else:text='Telegram подключён. Открой /start.'
             await self.bot.send_message(chat_id=actor,text=text)
             return
-        text,markup=account_page(self.plane,actor,action.page)
+        if action.page=='diagnostics' and self.gateway is not None:
+            from app.bot_account_menu import diagnostic_markup
+            text,markup=await self.gateway.read_text(actor),diagnostic_markup()
+        else:
+            text,markup=account_page(self.plane,actor,action.page,gateway=self.gateway)
         if action.page=='connect' and self.miniapp is not None:
             try:button=self.miniapp.button(actor)
             except (PermissionError,ValueError,KeyError):pass
