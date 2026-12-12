@@ -31,14 +31,14 @@ def test_compiled_runtime_lock_parses_and_is_subset_of_dev_lock():
 
 def test_runtime_gate_tracks_latest_candidate_python_and_container():
     preflight = module()
-    assert preflight.RELEASE_PYTHON == (3, 15, 2)
-    assert (ROOT / ".python-version").read_text().strip() == "3.15"
+    assert preflight.RELEASE_PYTHON == (3, 15, 3)
+    assert (ROOT / ".python-version").read_text().strip() == "3.15.3"
     dockerfile = (ROOT / "Dockerfile").read_text()
-    assert "FROM python:3.15.2-slim" in dockerfile
-    assert dockerfile.count("FROM python:3.15.2-slim") == 2
+    assert "FROM python:3.15.3-slim" in dockerfile
+    assert dockerfile.count("FROM python:3.15.3-slim") == 2
     assert "COPY --from=builder /opt/venv /opt/venv" in dockerfile
     assert "pip==26.3" in dockerfile
-    builder, runtime = dockerfile.split("FROM python:3.15.2-slim")[-2:]
+    builder, runtime = dockerfile.split("FROM python:3.15.3-slim")[-2:]
     assert "build-essential" in builder
     assert "build-essential" not in runtime
     assert "alpine" not in "\n".join(
@@ -77,7 +77,7 @@ def test_preflight_is_safe_when_invoked_as_direct_python_script():
         [sys.executable, "scripts/max2tg-preflight.py"],
         cwd=ROOT, env=env, capture_output=True, text=True, timeout=12,
     )
-    if sys.version_info[:3] == (3, 15, 2):
+    if sys.version_info[:3] == (3, 15, 3):
         assert result.returncode == 0, result.stderr
         assert "runtime preflight OK" in result.stdout
     else:

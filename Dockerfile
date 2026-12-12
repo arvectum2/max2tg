@@ -1,5 +1,5 @@
 # Build the native lz4/msgpack extensions on Debian; keep GCC out of runtime.
-FROM python:3.15.2-slim AS builder
+FROM python:3.15.3-slim AS builder
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONDONTWRITEBYTECODE=1
@@ -16,7 +16,7 @@ RUN /opt/venv/bin/python -m pip install --no-cache-dir --progress-bar off -r req
     && /opt/venv/bin/python -m pip check
 
 # Builder and runtime share the same CPython and glibc ABI.
-FROM python:3.15.2-slim
+FROM python:3.15.3-slim
 
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
