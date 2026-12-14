@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # explicitly instead of relying on PYTHONPATH or a launcher-specific -c mode.
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-RELEASE_PYTHON = (3, 15, 2)
+RELEASE_PYTHON = (3, 15, 3)
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)==([A-Za-z0-9][A-Za-z0-9_.!+-]*)$")
 
 
